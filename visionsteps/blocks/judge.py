@@ -34,7 +34,20 @@ class Judge(Block):
             cv2.rectangle(image, (o["x"], o["y"]), (o["x"] + o["w"], o["y"] + o["h"]), (0, 0, 255), 3)
         color = (0, 160, 0) if result == "OK" else (0, 0, 255)
         cv2.putText(image, f"{result}  count={len(objects)}", (12, 40), cv2.FONT_HERSHEY_SIMPLEX, 1.1, color, 3)
-        return Output(image, objects, result, note=self._why(objects, bad, p))
+        return Output(image, objects, result, note=self._why(objects, bad, p), summary=self._summary(len(objects), len(bad), p))
+
+    @staticmethod
+    def _summary(found, bad, p):
+        """แยกจำนวนที่เสียออกจากจำนวนที่พบ ไม่ให้อ่าน NG 8 ชิ้น เป็นเสีย 8 ชิ้น"""
+        low, high = p["count_min"], p["count_max"]
+        lines = []
+        if low > high:
+            lines.append("ตั้งช่วงจำนวนผิด")
+        elif not low <= found <= high:
+            lines.append(f"พบ {found} ชิ้น\nต้องการ {low}" + (f" ถึง {high}" if high > low else ""))
+        if bad:
+            lines.append(f"เสีย {bad} จาก {found} ชิ้น")
+        return "\n".join(lines) or f"{found} ชิ้น"
 
     @staticmethod
     def _why(objects, bad, p):
