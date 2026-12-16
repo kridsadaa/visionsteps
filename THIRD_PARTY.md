@@ -7,6 +7,7 @@ VisionSteps เองใช้สัญญา MIT ส่วนไฟล์แจ
 | Qt 6, PySide6, Shiboken6 | LGPL-3.0 | https://download.qt.io/official_releases/ · https://code.qt.io/cgit/pyside/pyside-setup.git/ |
 | OpenCV (opencv-python) | Apache-2.0 และ MIT | https://github.com/opencv/opencv-python |
 | NumPy | BSD-3-Clause | https://github.com/numpy/numpy |
+| cv2-enumerate-cameras | MIT | https://github.com/lukehugh/cv2_enumerate_cameras |
 | Python | PSF License | https://www.python.org/downloads/source/ |
 | PyInstaller bootloader | GPL-2.0 พร้อมข้อยกเว้นให้แจกโปรแกรมที่แพ็กได้ | https://github.com/pyinstaller/pyinstaller |
 

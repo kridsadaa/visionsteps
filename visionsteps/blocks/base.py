@@ -32,6 +32,8 @@ class Number:
     odd: bool = False
     help: str = ""
     show_if: tuple[str, tuple] | None = None  # (key, ค่าที่ทำให้แสดง)
+    fine: bool = False  # ทศนิยม 4 ตำแหน่ง โดยจำนวนเต็มยังคงเป็น int
+    on_image: bool = False  # ปรับด้วยเครื่องมือบนภาพ แผงปรับค่าไม่สร้างช่องให้
 
     @property
     def is_int(self) -> bool:
@@ -41,6 +43,9 @@ class Number:
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
             return self.default
         value = min(max(value, self.low), self.high)
+        if self.fine:
+            value = round(value, 4)
+            return int(value) if value == int(value) else value
         if not self.is_int:
             return round(float(value), 4)
         value = int(round(value))
@@ -84,11 +89,28 @@ class Port:
     default: str = "prev"
 
 
+@dataclass(frozen=True)
+class Histogram:
+    """กราฟความสว่างในแผงปรับค่า เส้นค่าตัดลากได้เมื่อช่องของ key แสดงอยู่"""
+
+    key: str
+    invert: str
+
+
+@dataclass(frozen=True)
+class HueBar:
+    """แถบสีในแผงปรับค่า แสดงช่วง h_low ถึง v_high ที่เลือก"""
+
+
 @dataclass
 class Output:
     image: np.ndarray
     objects: list[dict] | None = None
     result: str | None = None
+    # ใช้แสดงในโปรแกรมเท่านั้น คำนวณใน run() เพราะอยู่นอกเธรดหน้าจอ
+    note: str = ""  # ขั้นนี้ได้ผลอย่างไร และควรทำอะไรต่อ
+    histogram: np.ndarray | None = None  # จำนวนพิกเซลของความสว่าง 0-255
+    cut: int | None = None  # ค่าตัดที่ใช้จริง
 
 
 @dataclass
@@ -120,6 +142,15 @@ class Block:
     makes_objects = False
     changes_size = False
 
+    # เครื่องมือบนภาพก่อนขั้นนี้ หน้าจอเป็นคนวาดและรับเมาส์ block มีแต่การคำนวณ
+    # "frame" = ปรับกรอบ ใช้ frame() และ set_frame()
+    # "area" = คลิกหรือลากคลุมพื้นที่ ใช้ pick() และ pick_area()
+    tool: str = ""
+    tool_hint: str = ""  # ข้อความสั้นเหนือภาพ
+    tool_help: str = ""  # วิธีใช้เต็มในแผงปรับค่า
+    chart: Histogram | HueBar | None = None
+    action_label: str = ""  # ปุ่มตั้งค่าให้อัตโนมัติ ใช้ action()
+
     def out_kind(self, kinds: dict[str, str]) -> str:
         return kinds["image"]
 
@@ -136,9 +167,29 @@ class Block:
         """ผู้ใช้คลิกบนภาพเข้า คืนค่าที่อยากเปลี่ยน หรือ None ถ้าไม่ใช้"""
         return None
 
+    def pick_area(self, image: np.ndarray, area: tuple[int, int, int, int], p: dict) -> dict | None:
+        """ผู้ใช้ลากคลุม (x, y, กว้าง, สูง) บนภาพเข้า คืนค่าแบบเดียวกับ pick()"""
+        return None
+
+    def frame(self, size: tuple[int, int], p: dict) -> tuple[int, int, int, int]:
+        """กรอบ (x, y, กว้าง, สูง) เป็นพิกเซล บนภาพขนาด (กว้าง, สูง)"""
+        raise NotImplementedError
+
+    def set_frame(self, size: tuple[int, int], frame: tuple[int, int, int, int]) -> dict:
+        """ค่าที่ทำให้ frame() ได้กรอบนี้พอดี"""
+        raise NotImplementedError
+
+    def action(self, output: Output, p: dict) -> dict | None:
+        """ค่าที่ปุ่ม action_label จะตั้งให้ None = ตอนนี้กดไม่ได้"""
+        return None
+
     def clean(self, params: Any) -> dict:
         params = params if isinstance(params, dict) else {}
         return {q.key: q.clean(params.get(q.key, q.default)) for q in self.params}
+
+
+def white_percent(mask: np.ndarray) -> float:
+    return 100 * cv2.countNonZero(mask) / mask.size
 
 
 def to_gray(image: np.ndarray) -> np.ndarray:

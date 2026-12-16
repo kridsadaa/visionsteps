@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from visionsteps import samples, worker
+from visionsteps import cameras, samples
 from visionsteps.imagefile import read_image
 from visionsteps.window import MainWindow
 
@@ -35,7 +35,9 @@ def win(app, monkeypatch):
     monkeypatch.setattr(QMessageBox, "warning", lambda *a: errors.append(a[-1]))
     w = MainWindow()
     w.errors = errors
+    w.resize(1360, 820)  # จอจำลองเล็กกว่านี้
     w.show()
+    wait(app, w.isActiveWindow)
     yield w
     w._saved = w._snapshot()
     w.close()
@@ -106,7 +108,10 @@ class FakeCamera:
         self.n = 0
 
     def set(self, *_):
-        pass
+        return False
+
+    def get(self, _prop):
+        return -1
 
     def isOpened(self):
         return self.works
@@ -121,7 +126,7 @@ class FakeCamera:
 
 
 def test_camera_live_then_freeze(app, win, monkeypatch):
-    monkeypatch.setattr(worker.cv2, "VideoCapture", FakeCamera)
+    monkeypatch.setattr(cameras.cv2, "VideoCapture", FakeCamera)
     monkeypatch.setattr(FakeCamera, "works", True)
     before = FakeCamera.released
     win.add_step("blur")
@@ -138,7 +143,7 @@ def test_camera_live_then_freeze(app, win, monkeypatch):
 
 
 def test_missing_camera_shows_message(app, win, monkeypatch):
-    monkeypatch.setattr(worker.cv2, "VideoCapture", FakeCamera)
+    monkeypatch.setattr(cameras.cv2, "VideoCapture", FakeCamera)
     monkeypatch.setattr(FakeCamera, "works", False)
     win.camera.setChecked(True)
     wait(app, lambda: win.errors)
