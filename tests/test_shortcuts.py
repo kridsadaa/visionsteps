@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QEvent, QMimeData, QObject, QPoint, QPointF, Qt
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, Qt
 from PySide6.QtGui import QAction, QEnterEvent, QKeyEvent, QKeySequence, QShortcut
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QSlider
@@ -16,7 +16,7 @@ from test_window import FakeCamera, app, wait, win  # noqa: F401
 from visionsteps import cameras, samples, shortcuts
 from visionsteps.engine import SOURCE, Pipeline
 from visionsteps.shortcuts import BY_ID, TABLE, tip
-from visionsteps.window import STEPS_MIME, MainWindow
+from visionsteps.window import MainWindow
 
 K, M = Qt.Key, Qt.KeyboardModifier
 CTRL, SHIFT, ALT, NONE = M.ControlModifier, M.ShiftModifier, M.AltModifier, M.NoModifier
@@ -472,11 +472,28 @@ def test_bad_clipboard_changes_nothing(app, win, text):  # noqa: F811
     before, undo = win._snapshot(), len(win._undo)
     QApplication.clipboard().setText(text)
     press(K.Key_V, CTRL)
-    data = QMimeData()
-    data.setData(STEPS_MIME, b"\xff\xfe VisionSteps")
-    QApplication.clipboard().setMimeData(data)
-    press(K.Key_V, CTRL)
     assert win._snapshot() == before and len(win._undo) == undo
+
+
+def test_copy_then_quit_exits_cleanly(tmp_path):
+    """คัดลอกแล้วปิดโปรแกรม เคยล้มหลังหน้าต่างปิด จึงต้องดูรหัสจบของโปรเซสจริง"""
+    code = """
+import sys
+from PySide6.QtCore import QSettings
+from PySide6.QtWidgets import QApplication
+QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, sys.argv[1])
+from visionsteps.window import MainWindow
+app = QApplication([])
+w = MainWindow()
+w.show()
+w.add_step("blur")
+assert w.copy_steps() and "VisionSteps" in app.clipboard().text()
+w._saved = w._snapshot()
+w.close()
+"""
+    env = {**os.environ, "QT_QPA_PLATFORM": "offscreen", "PYTHONPATH": str(Path(__file__).parent.parent)}
+    done = subprocess.run([sys.executable, "-c", code, str(tmp_path)], env=env, capture_output=True, timeout=60)
+    assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
 
 
 def test_pasted_wires_keep_their_meaning():

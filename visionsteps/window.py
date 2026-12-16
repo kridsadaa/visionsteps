@@ -10,7 +10,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from PySide6.QtCore import QByteArray, QEvent, QMimeData, QPoint, QProcess, QSettings, Qt, QTimer
+from PySide6.QtCore import QByteArray, QEvent, QPoint, QProcess, QSettings, Qt, QTimer
 from PySide6.QtGui import QAction, QActionGroup, QFontDatabase
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -60,7 +60,6 @@ JOB_FILTER = "งาน VisionSteps (*.vsteps)"
 COLUMNS = (("x", "x"), ("y", "y"), ("w", "กว้าง"), ("h", "สูง"), ("area", "พื้นที่"), ("diameter", "เส้นผ่านศูนย์กลาง"))
 VIEW_WIDTHS = {"canvas": [470, 600, 290], "list": [280, 780, 300]}
 WINDOW_SIZE = (1360, 820)
-STEPS_MIME = "application/x-visionsteps"
 CLIPBOARD_LIMIT = 2_000_000  # ตัวอักษร ข้อความยาวกว่านี้ไม่ใช่ขั้นตอนที่คัดลอกมา
 
 
@@ -510,10 +509,8 @@ class MainWindow(QMainWindow):
             self._say("เลือกขั้นตอนที่จะคัดลอกก่อน")
             return False
         text = json.dumps(self.pipe.pick(ids).to_dict(), ensure_ascii=False)
-        data = QMimeData()
-        data.setData(STEPS_MIME, text.encode("utf-8"))
-        data.setText(text)
-        QApplication.clipboard().setMimeData(data)
+        # ใช้ setText ไม่ใช้ setMimeData เพราะ QMimeData ที่สร้างจาก Python ค้างในคลิปบอร์ดแล้วโปรแกรมล้มตอนปิด
+        QApplication.clipboard().setText(text)
         self._say(f"คัดลอก {len(ids)} ขั้นแล้ว")
         return True
 
@@ -522,11 +519,7 @@ class MainWindow(QMainWindow):
             self.delete_step()
 
     def paste_steps(self):
-        data = QApplication.clipboard().mimeData()
-        if data is not None and data.hasFormat(STEPS_MIME):
-            text = bytes(data.data(STEPS_MIME)).decode("utf-8", "replace")
-        else:
-            text = data.text() if data is not None else ""
+        text = QApplication.clipboard().text()
         if "VisionSteps" not in text[:CLIPBOARD_LIMIT]:
             return self._say("ยังไม่มีขั้นตอนให้วาง คัดลอกขั้นตอนก่อน")
         try:
