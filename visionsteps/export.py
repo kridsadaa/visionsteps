@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from .blocks.base import Choice, Names, StepError, Switch
+from .cameras import DEFAULT_SIZE, WINDOWS, CameraInfo, opencv_calls
 from .engine import SOURCE, Pipeline
 
 HEADER = '''"""สร้างจาก VisionSteps
@@ -80,7 +81,25 @@ def _settings(block, params) -> str:
     return ", ".join(parts)
 
 
-def to_python(pipe: Pipeline, image: str = "input.png") -> str:
+def _with_camera(info: CameraInfo, settings: dict) -> tuple[str, str]:
+    """HEADER และ FOOTER ที่ใช้กล้องและค่าที่เลือกไว้ ภาพและส่วนอื่นเหมือนเดิม"""
+    name = "".join(c if c.isprintable() else " " for c in info.name)  # ชื่อมาจากอุปกรณ์ ห้ามขึ้นบรรทัดใหม่ในโค้ด
+    calls = opencv_calls({"size": DEFAULT_SIZE, **settings})
+    top = [f"CAMERA_INDEX = {int(info.index)}  # {name} (หมายเลขอาจเปลี่ยนเมื่อเสียบกล้องเพิ่มหรือย้ายช่อง)", "CAMERA_SETTINGS = ["]
+    top += [f"    (cv2.{prop}, {value!r})," for prop, value in calls] + ["]"]
+    backend = ", cv2.CAP_DSHOW" if WINDOWS else ""
+    opening = f"""        camera = cv2.VideoCapture(CAMERA_INDEX{backend})
+        for setting, value in CAMERA_SETTINGS:
+            camera.set(setting, value)
+"""
+    return (
+        HEADER.replace("CAMERA_INDEX = 0\n", "\n".join(top) + "\n"),
+        FOOTER.replace("        camera = cv2.VideoCapture(CAMERA_INDEX)\n", opening),
+    )
+
+
+def to_python(pipe: Pipeline, image: str = "input.png", camera: tuple[CameraInfo, dict] | None = None) -> str:
+    header, footer = _with_camera(*camera) if camera else (HEADER, FOOTER)
     body, image_var, objects_var, result_var = [], "source.copy()", "[]", '""'
     plan = pipe.plan()
     number = {item.step.id: item.number for item in plan}
@@ -105,4 +124,4 @@ def to_python(pipe: Pipeline, image: str = "input.png") -> str:
         body += block.code(names, item.step.params) + [""]
         image_var = names.out
     body.append(f"return {image_var}, {objects_var}, {result_var}")
-    return HEADER.replace("@IMAGE@", repr(image)) + "\n".join("    " + s if s else "" for s in body) + "\n" + FOOTER
+    return header.replace("@IMAGE@", repr(image)) + "\n".join("    " + s if s else "" for s in body) + "\n" + footer

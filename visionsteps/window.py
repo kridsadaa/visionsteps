@@ -11,7 +11,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 from PySide6.QtCore import QProcess, Qt
-from PySide6.QtGui import QAction, QFontDatabase, QKeySequence
+from PySide6.QtGui import QAction, QActionGroup, QFontDatabase, QKeySequence
 from PySide6.QtWidgets import (
     QFileDialog,
     QGroupBox,
@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -37,11 +38,13 @@ from PySide6.QtWidgets import (
 from . import __version__, samples
 from .blocks import BLOCKS
 from .blocks.base import StepError
+from .camera_panel import CameraPanel
+from .cameras import CameraInfo, CameraMemory
 from .engine import Pipeline
 from .export import to_python
 from .imagefile import PATTERN, read_image, write_png
 from .widgets import ImageView, ParamPanel
-from .worker import Worker
+from .worker import CameraLister, Worker
 
 JOB_FILTER = "งาน VisionSteps (*.vsteps)"
 COLUMNS = (("x", "x"), ("y", "y"), ("w", "กว้าง"), ("h", "สูง"), ("area", "พื้นที่"), ("diameter", "เส้นผ่านศูนย์กลาง"))
@@ -58,11 +61,16 @@ class MainWindow(QMainWindow):
         self._saved = self._snapshot()
         self._process = None
 
+        self.worker = Worker()
         self._build()
         self._menus()
-        self.worker = Worker()
         self.worker.done.connect(self._show_results)
         self.worker.camera_failed.connect(self._camera_failed)
+        self.worker.camera_opened.connect(self._camera_opened)
+        self.worker.camera_lost.connect(self._camera_lost)
+        self.worker.camera_report.connect(self._camera_reported)
+        self.worker.camera_rate.connect(self.camera_panel.show_rate)
+        self.worker.camera_waiting.connect(self._camera_waiting)
         self.worker.start()
         self.load_image(samples.washers())
         self.refresh()
@@ -196,16 +204,34 @@ class MainWindow(QMainWindow):
         python = self.menuBar().addMenu("Python")
         self._action(python, "Export .py", self.export, "Ctrl+E", bar=True)
         self._action(python, "รันไฟล์ .py", self.run_script, "F5", bar=True)
-        camera = self.menuBar().addMenu("กล้อง")
-        self.camera_index = 0
-        for i in range(4):
-            self._action(camera, f"ใช้กล้องหมายเลข {i}", lambda i=i: self._choose_camera(i))
+        self._camera_menu()
         sample = self.menuBar().addMenu("ตัวอย่าง")
         for name, make in samples.SAMPLES:
             self._action(sample, f"ภาพ: {name}", lambda m=make: self.load_image(m()))
         sample.addSeparator()
         self._action(sample, "งานสำเร็จรูป: นับแหวนและตัดสิน OK/NG", self.load_example)
         self._action(self.menuBar().addMenu("ช่วยเหลือ"), "เกี่ยวกับ VisionSteps", self._about)
+
+    def _camera_menu(self):
+        self.memory = CameraMemory()
+        self.camera_info: CameraInfo | None = self.memory.last()
+        self.camera_saved = self.memory.settings(self.camera_info) if self.camera_info else {}
+        self.camera_driver_window = False
+        self.cameras: list[CameraInfo] | None = None  # None = ยังไม่เคยอ่านรายชื่อ
+        self.lister = CameraLister(self)
+        self.lister.listed.connect(self._cameras_listed)
+        self.camera_panel = CameraPanel(self.worker.camera_command, self)
+        self.camera_panel.live_wanted.connect(lambda: self.camera.setChecked(True))
+        self.camera_menu = self.menuBar().addMenu("กล้อง")
+        self.camera_menu.aboutToShow.connect(self.lister.refresh)
+        self.camera_group = QActionGroup(self)
+        self.camera_end = self.camera_menu.addSeparator()
+        self._action(self.camera_menu, "ตั้งค่ากล้อง", self._show_camera_panel)
+        button = self.bar.widgetForAction(self.camera)
+        button.setMenu(self.camera_menu)
+        button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+        self._fill_camera_menu()
+        self._camera_state("off")
 
     # ---------- แก้ไขขั้นตอน ----------
     @property
@@ -316,11 +342,14 @@ class MainWindow(QMainWindow):
         self.redo_action.setEnabled(bool(self._redo))
         name = self.job_path.stem if self.job_path else "งานใหม่"
         self.setWindowTitle(f"{name}{'*' if self._snapshot() != self._saved else ''} - VisionSteps {__version__}")
+        self._show_code()
+        self.worker.set_pipeline(self.pipe)
+
+    def _show_code(self):
         try:
-            self.code.setPlainText(to_python(self.pipe))
+            self.code.setPlainText(to_python(self.pipe, camera=self._export_camera()))
         except StepError as e:
             self.code.setPlainText(f"# ยังสร้างโค้ดไม่ได้\n# {e}")
-        self.worker.set_pipeline(self.pipe)
 
     # ---------- แสดงผล ----------
     def _show_results(self, source, results, ms):
@@ -382,6 +411,7 @@ class MainWindow(QMainWindow):
         self.camera.blockSignals(True)
         self.camera.setChecked(False)
         self.camera.blockSignals(False)
+        self._camera_state("off")
         self.source = image
         self.worker.set_image(image)
 
@@ -395,20 +425,109 @@ class MainWindow(QMainWindow):
 
     def _camera(self, on):
         if on:
-            self.worker.set_camera(self.camera_index)
+            self._open_camera()
         else:
+            self._camera_state("off")
             self.worker.set_image(self.source)
 
-    def _choose_camera(self, index):
-        self.camera_index = index
-        if self.camera.isChecked():
-            self.worker.set_camera(index)
-        else:
+    def _open_camera(self):
+        self._camera_state("opening")
+        start = self.memory.start(self.camera_info) if self.camera_info else {}
+        self.worker.set_camera(self.camera_info, self.camera_saved, start)
+
+    def _choose_camera(self, info):
+        same = info.same(self.camera_info)
+        if not same:
+            self.camera_info, self.camera_saved = info, self.memory.settings(info)
+        if not self.camera.isChecked():
             self.camera.setChecked(True)
+        elif not same:
+            self._open_camera()
 
     def _camera_failed(self, text):
         self.load_image(self.source)
         self._error(text)
+
+    def _is_current(self, info) -> bool:
+        """สัญญาณจากกล้องตัวเก่าอาจมาถึงหลังผู้ใช้เลือกตัวใหม่"""
+        return self.camera.isChecked() and (self.camera_info is None or info.same(self.camera_info))
+
+    def _camera_lost(self, info):
+        if self._is_current(info):
+            self._camera_state("lost")
+
+    def _camera_waiting(self, on):
+        self.camera_driver_window = on
+        if on:
+            self.statusBar().showMessage("ปิดหน้าต่างตั้งค่าของกล้องก่อน แล้วโปรแกรมจะทำงานต่อ")
+        else:
+            self.statusBar().clearMessage()
+
+    def _camera_opened(self, info):
+        if self._is_current(info):
+            if self.camera_info is None:
+                self.camera_saved = {}
+            self.camera_info = info
+            self.memory.remember(info)
+            self._camera_state("live")
+            self._fill_camera_menu()
+            self._show_code()
+
+    def _camera_reported(self, report):
+        self.camera_driver_window = report.driver_window
+        self.memory.save(report.info, report.saved, report.start)
+        if self._is_current(report.info):
+            self.camera_saved = report.saved
+            self.camera_panel.show_report(report)
+            self._show_code()
+
+    def _camera_state(self, state):
+        """off, opening, live หรือ lost"""
+        name = self.camera_info.name if self.camera_info else ""
+        short = name if len(name) <= 28 else name[:27] + "…"
+        self.camera.setText(f"{'กล้องหลุด' if state == 'lost' else 'กล้องสด'}{': ' + short if short else ''}")
+        self.camera.setToolTip(f"{name}\nกดเพื่อเปิด กดอีกครั้งเพื่อหยุดที่ภาพล่าสุด ลูกศรด้านข้างใช้เลือกกล้อง".strip())
+        self.camera_panel.set_state(state, name)
+        if state == "lost":
+            self.statusBar().showMessage(f"{name} หลุด เสียบสายกลับ โปรแกรมจะเปิดต่อให้เอง")
+        else:
+            self.statusBar().clearMessage()
+
+    def _cameras_listed(self, found):
+        self.cameras = found
+        now = next((c for c in found if c.same(self.camera_info)), None)
+        if now and now != self.camera_info and not self.camera.isChecked():  # เสียบช่องเดิมแต่หมายเลขเปลี่ยน
+            self.camera_info = now
+            self._camera_state("off")
+            self._show_code()
+        self._fill_camera_menu()
+
+    def _fill_camera_menu(self):
+        for action in self.camera_group.actions():
+            self.camera_group.removeAction(action)
+            self.camera_menu.removeAction(action)
+            action.deleteLater()
+        items = [(c.name, c) for c in self.cameras or ()]
+        if not items:
+            items = [("กำลังค้นหากล้อง" if self.cameras is None else "ไม่พบกล้อง เสียบสายแล้วเปิดเมนูนี้ใหม่", None)]
+        for text, info in items:
+            action = QAction(text.replace("&", "&&"), self.camera_group)
+            if info is None:
+                action.setEnabled(False)
+            else:
+                action.setCheckable(True)
+                action.setChecked(info.same(self.camera_info))
+                action.triggered.connect(lambda *_, c=info: self._choose_camera(c))
+            self.camera_menu.insertAction(self.camera_end, action)
+
+    def _show_camera_panel(self):
+        self.camera_panel.show()
+        self.camera_panel.raise_()
+        self.camera_panel.activateWindow()
+
+    def _export_camera(self):
+        """กล้องและค่าที่จะใส่ในไฟล์ .py หรือ None ถ้ายังไม่เคยใช้กล้อง"""
+        return (self.camera_info, self.camera_saved) if self.camera_info else None
 
     def save_image(self):
         image = self.after.image
@@ -474,7 +593,7 @@ class MainWindow(QMainWindow):
     def export_to(self, path: Path) -> Path:
         """เขียน .py พร้อมภาพที่ใช้อยู่ ไว้ข้างกัน เปิดรันได้ทันที"""
         image = path.with_name(path.stem + "_input.png")
-        code = to_python(self.pipe, image.name)
+        code = to_python(self.pipe, image.name, self._export_camera())
         write_png(image, self.source)
         path.write_text(code, encoding="utf-8")
         return image
@@ -549,6 +668,9 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         if not self._may_discard():
+            return event.ignore()
+        if self.camera_driver_window:  # ปิดกล้องตอนนี้ OpenCV จะล้ม
+            self._error("ปิดหน้าต่างตั้งค่าของกล้องก่อน แล้วปิดโปรแกรมอีกครั้ง")
             return event.ignore()
         if self._process is not None:
             self._process.finished.disconnect()
