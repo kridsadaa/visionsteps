@@ -76,7 +76,7 @@ def main() -> None:
 
     archive = Path(shutil.make_archive(str(dist / name), "zip", dist, name))
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-    (dist / f"{name}.zip.sha256").write_text(f"{digest}  {archive.name}\n", encoding="ascii")
+    (dist / f"{name}.zip.sha256").write_text(f"{digest}  {archive.name}\n", encoding="ascii", newline="\n")
     size = sum(f.stat().st_size for f in app.rglob("*") if f.is_file())
     print(f"{archive.name}: zip {archive.stat().st_size / 1e6:.0f} MB, แตกแล้ว {size / 1e6:.0f} MB\nSHA-256 {digest}")
 
