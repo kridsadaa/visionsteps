@@ -61,7 +61,7 @@ def collect_licenses(target: Path) -> None:
     shutil.copy(ROOT / "THIRD_PARTY.md", target)
     for f in (ROOT / "packaging/licenses").iterdir():
         shutil.copy(f, target)
-    for package in ("numpy", "opencv-python", "pyinstaller"):
+    for package in ("numpy", "opencv-python", "cv2-enumerate-cameras", "pyinstaller"):
         for f in metadata.files(package):
             if ".dist-info" in str(f) and any(w in f.name.upper() for w in ("LICENSE", "COPYING")):
                 shutil.copy(f.locate(), target / ("-".join([package, *f.parts[1:]])))
@@ -69,6 +69,11 @@ def collect_licenses(target: Path) -> None:
     if not python.exists():
         raise SystemExit(f"ไม่พบ {python}")
     shutil.copy(python, target / "Python-LICENSE.txt")
+
+
+def camera_library() -> Path:
+    """DLL ของ cv2-enumerate-cameras อยู่นอกโฟลเดอร์แพ็กเกจ PyInstaller จึงไม่เก็บมาให้ครบ"""
+    return next(Path(f.locate()).resolve() for f in metadata.files("cv2-enumerate-cameras") if f.suffix == ".dll")
 
 
 def main() -> None:
@@ -83,6 +88,7 @@ def main() -> None:
     subprocess.run(
         [sys.executable, "-m", "PyInstaller", "--noconfirm", "--onedir", "--windowed", "--name", "VisionSteps",
          "--paths", ROOT, "--collect-submodules", "visionsteps", "--icon", ROOT / "packaging/icon.ico", "--version-file", info,
+         "--hidden-import", "cv2_enumerate_cameras._windows_backend", "--add-binary", f"{camera_library()}:cv2_enumerate_cameras.libs",
          "--add-data", f"{ROOT / 'visionsteps/icon.png'}:visionsteps", "--distpath", dist, "--workpath", work, "--specpath", work,
          *(x for m in ("tkinter", "pytest", "PySide6.QtNetwork") for x in ("--exclude-module", m)), ROOT / "packaging/launcher.py"],
         check=True, cwd=ROOT,
@@ -100,6 +106,10 @@ def main() -> None:
         if f.is_file() and (f.name.startswith(UNUSED) or f.parent.name in UNUSED_PLUGINS or f.name.startswith("qsvg")):
             f.unlink()
     shutil.rmtree(app / "_internal/PySide6/translations", ignore_errors=True)
+    # ถ้าขาดไฟล์นี้โปรแกรมยังเปิดได้แต่จะแสดงกล้องเป็นหมายเลข การทดสอบ .exe จึงจับไม่ได้
+    for pattern in ("cv2_enumerate_cameras/_windows_backend*.pyd", "cv2_enumerate_cameras.libs/*.dll"):
+        if not list((app / "_internal").glob(pattern)):
+            raise SystemExit(f"ไม่พบ {pattern} ในโปรแกรมที่แพ็ก")
     collect_licenses(app / "licenses")
     (app / "อ่านก่อนใช้.txt").write_text(README, encoding="utf-8-sig")
 

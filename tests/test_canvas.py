@@ -17,8 +17,8 @@ from PySide6.QtWidgets import QApplication
 from test_parity import check
 from test_window import FakeCamera, app, wait, win  # noqa: F401
 
+from visionsteps import cameras, samples
 from visionsteps import canvas as canvas_module
-from visionsteps import samples, worker
 from visionsteps.blocks import BLOCKS
 from visionsteps.blocks.base import StepError
 from visionsteps.engine import SOURCE, Pipeline
@@ -334,7 +334,7 @@ def test_list_edits_reach_the_canvas(app, win):  # noqa: F811
 
 
 def test_live_camera_thumbnails_are_capped(app, win, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(worker.cv2, "VideoCapture", FakeCamera)
+    monkeypatch.setattr(cameras.cv2, "VideoCapture", FakeCamera)
     monkeypatch.setattr(FakeCamera, "works", True)
     add(win, "blur")
     made, frames = [], []

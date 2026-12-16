@@ -376,6 +376,7 @@ def test_otsu_shows_its_cut_but_cannot_be_dragged(app, win):
     add(app, win, "threshold", {"method": "otsu"})
     win.panel.show_step(win.pipe, 0)
     win._show_tool()
+    wait(app, lambda: "Otsu" in win.panel.note.text())
     chart = win.panel.histogram
     assert not chart.editable and 80 < chart.cut < 205 and str(chart.cut) in win.panel.note.text()
     QTest.mouseClick(chart, LEFT, NONE, QPoint(20, 50))
