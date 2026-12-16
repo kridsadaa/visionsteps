@@ -1,0 +1,63 @@
+import cv2
+
+from .base import COLOR, MASK, Block, Number, Output, Port, to_gray
+
+
+class Contours(Block):
+    id = "contours"
+    name = "หาและวัดวัตถุ (Contour)"
+    help = "หาขอบนอกของส่วนสีขาวทุกชิ้น แล้ววัดขนาดเป็นพิกเซล"
+    order = 70
+    makes_objects = True
+    ports = (Port("image", "ภาพขาวดำ"), Port("draw_on", "วาดผลบนภาพ", default="auto"))
+    params = (
+        Number("min_area", "พื้นที่เล็กสุดที่นับ (px²)", 200, 0, 1000000, 50, help="ใช้ตัดจุดรบกวนเล็กๆ ออก"),
+        Number("max_area", "พื้นที่ใหญ่สุดที่นับ (0 = ไม่จำกัด)", 0, 0, 10000000, 1000),
+    )
+
+    def out_kind(self, kinds):
+        return COLOR
+
+    def warning(self, kinds):
+        return "" if kinds["image"] == MASK else "ควรต่อหลัง Threshold หรือแยกสี เพราะขั้นนี้นับทุกพิกเซลที่ไม่ดำสนิทเป็นวัตถุ"
+
+    def run(self, inputs, p):
+        found, _ = cv2.findContours(to_gray(inputs["image"]), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        base = inputs["draw_on"]
+        image = cv2.cvtColor(base, cv2.COLOR_GRAY2BGR) if base.ndim == 2 else base.copy()
+        objects = []
+        for c in found:
+            area = cv2.contourArea(c)
+            if area < p["min_area"] or (p["max_area"] and area > p["max_area"]):
+                continue
+            x, y, w, h = cv2.boundingRect(c)
+            diameter = 2 * cv2.minEnclosingCircle(c)[1]
+            objects.append({"x": x, "y": y, "w": w, "h": h, "area": area, "diameter": round(diameter, 1)})
+            cv2.drawContours(image, [c], -1, (0, 200, 0), 2)
+        objects.sort(key=lambda o: (o["y"], o["x"]))
+        for i, o in enumerate(objects, 1):
+            cv2.putText(image, str(i), (o["x"], max(14, o["y"] - 4)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 0, 0), 2)
+        return Output(image, objects)
+
+    def code(self, v, p):
+        n, base, out = v.n, v.inputs["draw_on"], v.out
+        skip = f"area < {p['min_area']}"
+        if p["max_area"]:
+            skip += f" or area > {p['max_area']}"
+        copy = f"{base}.copy()" if v.kinds["draw_on"] == COLOR else f"cv2.cvtColor({base}, cv2.COLOR_GRAY2BGR)"
+        return [
+            f"contours, _ = cv2.findContours({v.gray()}, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)",
+            f"{out} = {copy}",
+            f"objects{n} = []",
+            "for c in contours:",
+            "    area = cv2.contourArea(c)",
+            f"    if {skip}:",
+            "        continue",
+            "    x, y, w, h = cv2.boundingRect(c)",
+            "    diameter = 2 * cv2.minEnclosingCircle(c)[1]",
+            f'    objects{n}.append({{"x": x, "y": y, "w": w, "h": h, "area": area, "diameter": round(diameter, 1)}})',
+            f"    cv2.drawContours({out}, [c], -1, (0, 200, 0), 2)",
+            f'objects{n}.sort(key=lambda o: (o["y"], o["x"]))',
+            f"for i, o in enumerate(objects{n}, 1):",
+            f'    cv2.putText({out}, str(i), (o["x"], max(14, o["y"] - 4)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 0, 0), 2)',
+        ]

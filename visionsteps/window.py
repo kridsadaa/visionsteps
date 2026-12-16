@@ -1,0 +1,558 @@
+"""หน้าต่างหลัก"""
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+import cv2
+import numpy as np
+from PySide6.QtCore import QProcess, Qt
+from PySide6.QtGui import QAction, QFontDatabase, QKeySequence
+from PySide6.QtWidgets import (
+    QFileDialog,
+    QGroupBox,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QListWidget,
+    QListWidgetItem,
+    QMainWindow,
+    QMenu,
+    QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+    QScrollArea,
+    QSplitter,
+    QTableWidget,
+    QTableWidgetItem,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from . import __version__, samples
+from .blocks import BLOCKS
+from .blocks.base import StepError
+from .engine import Pipeline
+from .export import to_python
+from .imagefile import PATTERN, read_image, write_png
+from .widgets import ImageView, ParamPanel
+from .worker import Worker
+
+JOB_FILTER = "งาน VisionSteps (*.vsteps)"
+COLUMNS = (("x", "x"), ("y", "y"), ("w", "กว้าง"), ("h", "สูง"), ("area", "พื้นที่"), ("diameter", "เส้นผ่านศูนย์กลาง"))
+
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.pipe = Pipeline()
+        self.source: np.ndarray | None = None
+        self.results: dict = {}
+        self.job_path: Path | None = None
+        self._undo, self._redo, self._last_edit = [], [], ("", 0.0)
+        self._saved = self._snapshot()
+        self._process = None
+
+        self._build()
+        self._menus()
+        self.worker = Worker()
+        self.worker.done.connect(self._show_results)
+        self.worker.camera_failed.connect(self._camera_failed)
+        self.worker.start()
+        self.load_image(samples.washers())
+        self.refresh()
+        self.resize(1360, 820)
+
+    # ---------- สร้างหน้าจอ ----------
+    def _build(self):
+        self.steps = QListWidget()
+        self.steps.currentRowChanged.connect(self._selected)
+        self.steps.itemChanged.connect(self._toggled)
+        self.add_button = QPushButton("+ เพิ่มขั้นตอน")
+        self.add_button.setObjectName("primary")
+        menu = QMenu(self)
+        menu.setToolTipsVisible(True)
+        for block in BLOCKS.values():
+            action = menu.addAction(block.name, lambda b=block.id: self.add_step(b))
+            action.setToolTip(block.help)
+        self.add_button.setMenu(menu)
+        self.up, self.down, self.delete = QPushButton("เลื่อนขึ้น"), QPushButton("เลื่อนลง"), QPushButton("ลบ")
+        self.up.clicked.connect(lambda: self.move_step(-1))
+        self.down.clicked.connect(lambda: self.move_step(1))
+        self.delete.clicked.connect(self.delete_step)
+        buttons = QHBoxLayout()
+        for b in (self.up, self.down, self.delete):
+            buttons.addWidget(b)
+        left = QGroupBox("ขั้นตอน (ทำจากบนลงล่าง)")
+        box = QVBoxLayout(left)
+        box.addWidget(self.add_button)
+        box.addWidget(self.steps, 1)
+        box.addLayout(buttons)
+
+        self.before, self.after = ImageView(), ImageView()
+        self.before.clicked.connect(self._picked)
+        self.before_title, self.after_title = QLabel("ก่อนขั้นนี้"), QLabel("หลังขั้นนี้")
+        images = QSplitter(Qt.Orientation.Horizontal)
+        for view, title in ((self.before, self.before_title), (self.after, self.after_title)):
+            view.hovered.connect(lambda x, y, v=view: self._hover(v, x, y))
+            holder = QWidget()
+            column = QVBoxLayout(holder)
+            column.setContentsMargins(0, 0, 0, 0)
+            column.addWidget(title)
+            column.addWidget(view, 1)
+            images.addWidget(holder)
+        self.message = QLabel()
+        self.message.setWordWrap(True)
+        self.message.setObjectName("message")
+        self.message.hide()
+
+        self.verdict = QLabel("-")
+        self.verdict.setObjectName("verdict")
+        self.verdict.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.verdict.setMinimumWidth(130)
+        self.table = QTableWidget(0, len(COLUMNS))
+        self.table.setHorizontalHeaderLabels([t for _, t in COLUMNS])
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        measured = QWidget()
+        row = QHBoxLayout(measured)
+        row.addWidget(self.verdict)
+        row.addWidget(self.table, 1)
+        self.code = QPlainTextEdit(readOnly=True)
+        self.code.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
+        self.code.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        self.tabs = QTabWidget()
+        self.tabs.addTab(measured, "ผลที่วัดได้")
+        self.tabs.addTab(self.code, "โค้ด Python")
+        center = QSplitter(Qt.Orientation.Vertical)
+        top = QWidget()
+        column = QVBoxLayout(top)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.addWidget(images, 1)
+        column.addWidget(self.message)
+        center.addWidget(top)
+        center.addWidget(self.tabs)
+        center.setSizes([560, 220])
+
+        self.panel = ParamPanel()
+        self.panel.param_changed.connect(self._param)
+        self.panel.input_changed.connect(self._input)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        inner = QWidget()
+        column = QVBoxLayout(inner)
+        column.addWidget(self.panel)
+        column.addStretch(1)
+        scroll.setWidget(inner)
+        right = QGroupBox("ปรับค่า")
+        QVBoxLayout(right).addWidget(scroll)
+
+        split = QSplitter()
+        for w in (left, center, right):
+            split.addWidget(w)
+        split.setStretchFactor(1, 1)
+        split.setSizes([270, 780, 310])
+        self.setCentralWidget(split)
+        self.pixel = QLabel()
+        self.timing = QLabel()
+        self.statusBar().addWidget(self.pixel, 1)
+        self.statusBar().addPermanentWidget(self.timing)
+
+    def _action(self, menu, text, slot, key=None, bar=False):
+        action = QAction(text, self)
+        action.triggered.connect(lambda *_: slot())
+        if key:
+            action.setShortcut(QKeySequence(key))
+        menu.addAction(action)
+        if bar:
+            self.bar.addAction(action)
+        return action
+
+    def _menus(self):
+        self.bar = self.addToolBar("หลัก")
+        self.bar.setMovable(False)
+        file = self.menuBar().addMenu("ไฟล์")
+        self._action(file, "เปิดภาพ", self.open_image, "Ctrl+I", bar=True)
+        self.camera = QAction("กล้องสด", self, checkable=True)
+        self.camera.toggled.connect(self._camera)
+        self.camera.setToolTip("กดอีกครั้งเพื่อหยุดที่ภาพล่าสุด")
+        self.bar.addAction(self.camera)
+        self._action(file, "บันทึกภาพผล", self.save_image)
+        file.addSeparator()
+        self._action(file, "งานใหม่", self.new_job, "Ctrl+N")
+        self._action(file, "เปิดงาน", self.open_job, "Ctrl+O", bar=True)
+        self._action(file, "บันทึกงาน", self.save_job, "Ctrl+S", bar=True)
+        self._action(file, "บันทึกงานเป็นชื่ออื่น", lambda: self.save_job(True), "Ctrl+Shift+S")
+        file.addSeparator()
+        self._action(file, "ออก", self.close)
+        edit = self.menuBar().addMenu("แก้ไข")
+        self.undo_action = self._action(edit, "เลิกทำ", lambda: self._travel(self._undo, self._redo), "Ctrl+Z", bar=True)
+        self.redo_action = self._action(edit, "ทำซ้ำ", lambda: self._travel(self._redo, self._undo), "Ctrl+Y", bar=True)
+        python = self.menuBar().addMenu("Python")
+        self._action(python, "Export .py", self.export, "Ctrl+E", bar=True)
+        self._action(python, "รันไฟล์ .py", self.run_script, "F5", bar=True)
+        camera = self.menuBar().addMenu("กล้อง")
+        self.camera_index = 0
+        for i in range(4):
+            self._action(camera, f"ใช้กล้องหมายเลข {i}", lambda i=i: self._choose_camera(i))
+        sample = self.menuBar().addMenu("ตัวอย่าง")
+        for name, make in samples.SAMPLES:
+            self._action(sample, f"ภาพ: {name}", lambda m=make: self.load_image(m()))
+        sample.addSeparator()
+        self._action(sample, "งานสำเร็จรูป: นับแหวนและตัดสิน OK/NG", self.load_example)
+        self._action(self.menuBar().addMenu("ช่วยเหลือ"), "เกี่ยวกับ VisionSteps", self._about)
+
+    # ---------- แก้ไขขั้นตอน ----------
+    @property
+    def index(self) -> int | None:
+        i = self.steps.currentRow()
+        return i if 0 <= i < len(self.pipe.steps) else None
+
+    def _snapshot(self):
+        return json.dumps(self.pipe.to_dict(), sort_keys=True)
+
+    def _checkpoint(self, key=""):
+        """เก็บสถานะก่อนแก้ ลากแถบเลื่อนต่อเนื่องนับเป็นการแก้ครั้งเดียว"""
+        now = time.monotonic()
+        if not (key and key == self._last_edit[0] and now - self._last_edit[1] < 0.8):
+            self._undo.append(self._snapshot())
+            del self._undo[:-100]
+        self._last_edit = (key, now)
+        self._redo.clear()
+
+    def _travel(self, source, target):
+        if source:
+            target.append(self._snapshot())
+            self.pipe = Pipeline.from_dict(json.loads(source.pop()))
+            self._last_edit = ("", 0.0)
+            self.refresh(self.steps.currentRow())
+
+    def add_step(self, block_id):
+        self._checkpoint()
+        at = len(self.pipe.steps) if self.index is None else self.index + 1
+        self.pipe.add(block_id, at=at)
+        self.refresh(at)
+
+    def move_step(self, offset):
+        if self.index is not None and 0 <= self.index + offset < len(self.pipe.steps):
+            self._checkpoint()
+            self.refresh(self.pipe.move(self.index, offset))
+
+    def delete_step(self):
+        if self.index is not None:
+            self._checkpoint()
+            at = self.index
+            self.pipe.remove(at)
+            self.refresh(at)
+
+    def _toggled(self, item):
+        i = self.steps.row(item)
+        on = item.checkState() == Qt.CheckState.Checked
+        if self.pipe.steps[i].enabled != on:
+            self._checkpoint()
+            self.pipe.steps[i].enabled = on
+            self._changed()
+
+    def _param(self, key, value):
+        step = self.pipe.steps[self.index]
+        if step.params[key] == value:
+            return
+        self._checkpoint(f"{step.id}.{key}")
+        step.params[key] = value
+        if any(q.show_if and q.show_if[0] == key for q in step.block.params):
+            self.panel.show_step(self.pipe, self.index)
+        self._changed()
+
+    def _input(self, key, value):
+        self._checkpoint()
+        self.pipe.steps[self.index].inputs[key] = value
+        self._changed()
+
+    def _picked(self, x, y):
+        if self.index is None:
+            return
+        step = self.pipe.steps[self.index]
+        values = step.block.pick(self.before.image, x, y, step.params)
+        if values:
+            self._checkpoint()
+            step.params = step.block.clean({**step.params, **values})
+            self.panel.show_step(self.pipe, self.index)
+            self._changed()
+
+    def refresh(self, row=0):
+        """สร้างรายการขั้นตอนใหม่หลังเพิ่ม ลบ ย้าย หรือเปิดงาน"""
+        self.steps.blockSignals(True)
+        self.steps.clear()
+        for step in self.pipe.steps:
+            item = QListWidgetItem()
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(Qt.CheckState.Checked if step.enabled else Qt.CheckState.Unchecked)
+            self.steps.addItem(item)
+        self.steps.setCurrentRow(min(max(row, 0), len(self.pipe.steps) - 1))
+        self.steps.blockSignals(False)
+        self._label_steps()
+        self.panel.show_step(self.pipe, self.index)
+        self._buttons()
+        self._changed()
+
+    def _buttons(self):
+        i, n = self.index, len(self.pipe.steps)
+        self.up.setEnabled(i is not None and i > 0)
+        self.down.setEnabled(i is not None and i < n - 1)
+        self.delete.setEnabled(i is not None)
+
+    def _selected(self, _row):
+        self.panel.show_step(self.pipe, self.index)
+        self._buttons()
+        self._show_images()
+
+    def _changed(self):
+        self.undo_action.setEnabled(bool(self._undo))
+        self.redo_action.setEnabled(bool(self._redo))
+        name = self.job_path.stem if self.job_path else "งานใหม่"
+        self.setWindowTitle(f"{name}{'*' if self._snapshot() != self._saved else ''} - VisionSteps {__version__}")
+        try:
+            self.code.setPlainText(to_python(self.pipe))
+        except StepError as e:
+            self.code.setPlainText(f"# ยังสร้างโค้ดไม่ได้\n# {e}")
+        self.worker.set_pipeline(self.pipe)
+
+    # ---------- แสดงผล ----------
+    def _show_results(self, source, results, ms):
+        self.source, self.results = source, results
+        h, w = source.shape[:2]
+        self.timing.setText(f"{w} × {h} px   ประมวลผล {ms:.1f} ms")
+        self._label_steps()
+        self._show_images()
+        self.worker.shown()
+
+    def _label_steps(self):
+        self.steps.blockSignals(True)
+        for i, step in enumerate(self.pipe.steps):
+            result, mark = self.results.get(step.id), ""
+            if step.enabled and result:
+                mark = "  ✖" if result.error else "  ⚠" if result.warning else ""
+            self.steps.item(i).setText(f"{i + 1}. {step.block.name}{mark}")
+        self.steps.blockSignals(False)
+
+    def _show_images(self):
+        step = None if self.index is None else self.pipe.steps[self.index]
+        result = self.results.get(step.id) if step and step.enabled else None
+        before, after, note, objects, verdict = self.source, None, "", [], None
+        if result:
+            before = result.input_image if result.input_image is not None else self.source
+            after = result.output.image if result.output else None
+            note = result.error or result.warning
+        elif step is None:
+            after = self.source
+        elif not step.enabled:
+            note = "ขั้นนี้ปิดอยู่ ติ๊กถูกหน้าชื่อเพื่อเปิดใช้"
+        for r in self.results.values():
+            if r.output and r.output.objects is not None:
+                objects = r.output.objects
+            if r.output and r.output.result:
+                verdict = r.output.result
+        self.before.set_image(before)
+        self.after.set_image(after)
+        self.message.setText(note)
+        self.message.setVisible(bool(note))
+        self.verdict.setText(f"{verdict or '-'}\n{len(objects)} ชิ้น")
+        self.verdict.setStyleSheet({"OK": "background:#1b7f3b;color:white", "NG": "background:#c62828;color:white"}.get(verdict, ""))
+        shown = objects[:500]
+        self.table.setRowCount(len(shown))
+        for r, obj in enumerate(shown):
+            for c, (key, _) in enumerate(COLUMNS):
+                self.table.setItem(r, c, QTableWidgetItem(f"{obj[key]:g}"))
+
+    def _hover(self, view, x, y):
+        value = view.image[y, x]
+        if view.image.ndim == 2:
+            self.pixel.setText(f"x {x}  y {y}   ความสว่าง {value}")
+        else:
+            h, s, v = cv2.cvtColor(value.reshape(1, 1, 3), cv2.COLOR_BGR2HSV)[0, 0]
+            self.pixel.setText(f"x {x}  y {y}   R {value[2]}  G {value[1]}  B {value[0]}   H {h}  S {s}  V {v}")
+
+    # ---------- ภาพและกล้อง ----------
+    def load_image(self, image):
+        self.camera.blockSignals(True)
+        self.camera.setChecked(False)
+        self.camera.blockSignals(False)
+        self.source = image
+        self.worker.set_image(image)
+
+    def open_image(self):
+        path, _ = QFileDialog.getOpenFileName(self, "เปิดภาพ", "", PATTERN)
+        if path:
+            try:
+                self.load_image(read_image(path))
+            except ValueError as e:
+                self._error(str(e))
+
+    def _camera(self, on):
+        if on:
+            self.worker.set_camera(self.camera_index)
+        else:
+            self.worker.set_image(self.source)
+
+    def _choose_camera(self, index):
+        self.camera_index = index
+        if self.camera.isChecked():
+            self.worker.set_camera(index)
+        else:
+            self.camera.setChecked(True)
+
+    def _camera_failed(self, text):
+        self.load_image(self.source)
+        self._error(text)
+
+    def save_image(self):
+        image = self.after.image
+        if image is None:
+            return self._error("ยังไม่มีภาพผลของขั้นที่เลือก")
+        image = image.copy()
+        path, _ = QFileDialog.getSaveFileName(self, "บันทึกภาพผลของขั้นที่เลือก", "result.png", "PNG (*.png)")
+        if path:
+            self._write(lambda: write_png(path, image))
+
+    # ---------- งาน ----------
+    def _may_discard(self) -> bool:
+        if self._snapshot() == self._saved:
+            return True
+        box = QMessageBox(QMessageBox.Icon.Question, "VisionSteps", "งานนี้ยังไม่ได้บันทึก", parent=self)
+        save = box.addButton("บันทึก", QMessageBox.ButtonRole.AcceptRole)
+        drop = box.addButton("ไม่บันทึก", QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton("ยกเลิก", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        return self.save_job() if box.clickedButton() is save else box.clickedButton() is drop
+
+    def _replace(self, pipe, path):
+        self.pipe, self.job_path = pipe, path
+        self._undo.clear()
+        self._redo.clear()
+        self._saved = self._snapshot()
+        self.refresh(len(pipe.steps) - 1)
+
+    def new_job(self):
+        if self._may_discard():
+            self._replace(Pipeline(), None)
+
+    def load_example(self):
+        if self._may_discard():
+            self.load_image(samples.washers())
+            self._replace(samples.example(), None)
+
+    def open_job(self):
+        if not self._may_discard():
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "เปิดงาน", "", JOB_FILTER)
+        if path:
+            try:
+                self._replace(Pipeline.from_dict(json.loads(Path(path).read_text(encoding="utf-8"))), Path(path))
+            except (OSError, ValueError, RecursionError) as e:
+                self._error(f"เปิดงานไม่ได้: {e}")
+
+    def save_job(self, as_new=False) -> bool:
+        path = self.job_path
+        if path is None or as_new:
+            name, _ = QFileDialog.getSaveFileName(self, "บันทึกงาน", str(path or "งาน.vsteps"), JOB_FILTER)
+            if not name:
+                return False
+            path = Path(name)
+        text = json.dumps(self.pipe.to_dict(), ensure_ascii=False, indent=2)
+        if not self._write(lambda: path.write_text(text, encoding="utf-8")):
+            return False
+        self.job_path, self._saved = path, self._snapshot()
+        self._changed()
+        return True
+
+    # ---------- Python ----------
+    def export_to(self, path: Path) -> Path:
+        """เขียน .py พร้อมภาพที่ใช้อยู่ ไว้ข้างกัน เปิดรันได้ทันที"""
+        image = path.with_name(path.stem + "_input.png")
+        code = to_python(self.pipe, image.name)
+        write_png(image, self.source)
+        path.write_text(code, encoding="utf-8")
+        return image
+
+    def export(self):
+        try:
+            to_python(self.pipe)
+        except StepError as e:
+            return self._error(str(e))
+        name, _ = QFileDialog.getSaveFileName(self, "Export .py", "inspect_part.py", "Python (*.py)")
+        if not name:
+            return
+        path = Path(name)
+        image = path.with_name(path.stem + "_input.png")
+        if image.exists() and QMessageBox.question(self, "VisionSteps", f"มีไฟล์ {image.name} อยู่แล้ว ให้เขียนทับไหม") != QMessageBox.StandardButton.Yes:
+            return
+        if self._write(lambda: self.export_to(path)):
+            self.statusBar().showMessage(f"บันทึก {path.name} และ {image.name} แล้ว กด F5 เพื่อลองรัน", 8000)
+
+    def run_script(self):
+        if self._process is not None:
+            return self._error("ยังมีไฟล์ .py รันอยู่ ปิดหน้าต่างภาพของไฟล์นั้นก่อน")
+        path, _ = QFileDialog.getOpenFileName(self, "เลือกไฟล์ .py ที่เชื่อถือได้", "", "Python (*.py)")
+        if path:
+            self.start_script(path, self._script_done)
+
+    def start_script(self, path, finished):
+        log = Path(tempfile.mkdtemp(prefix="visionsteps-")) / "log.txt"
+        args = ["--run-script", str(path), "--log", str(log)]
+        if not getattr(sys, "frozen", False):
+            args = ["-m", "visionsteps", *args]
+        self._process = QProcess(self)
+
+        def end(code, _status=None):
+            text = log.read_text(encoding="utf-8", errors="replace") if log.exists() else ""
+            log.unlink(missing_ok=True)
+            log.parent.rmdir()
+            self._process = None
+            finished(code, text)
+
+        self._process.finished.connect(end)
+        self._process.start(sys.executable, args)
+        self.statusBar().showMessage("กำลังรันไฟล์ .py", 4000)
+
+    def _script_done(self, code, text):
+        box = QMessageBox(self)
+        box.setWindowTitle("ผลการรันไฟล์ .py")
+        box.setIcon(QMessageBox.Icon.Warning if code else QMessageBox.Icon.Information)
+        box.setText("รันแล้วมีข้อผิดพลาด" if code else "รันเสร็จแล้ว")
+        box.setInformativeText(text[-3000:] or "ไม่มีข้อความจากโปรแกรม")
+        box.exec()
+
+    # ---------- อื่นๆ ----------
+    def _write(self, action) -> bool:
+        try:
+            action()
+            return True
+        except OSError as e:
+            self._error(f"บันทึกไม่ได้: {e}")
+            return False
+
+    def _error(self, text):
+        QMessageBox.warning(self, "VisionSteps", text)
+
+    def _about(self):
+        QMessageBox.about(
+            self, "เกี่ยวกับ VisionSteps",
+            f"<b>VisionSteps {__version__}</b><br>ฝึกประมวลผลภาพทีละขั้น แล้วส่งออกเป็นโค้ด Python<br><br>"
+            "สัญญาอนุญาต MIT ใช้ OpenCV, NumPy และ Qt (PySide6, LGPLv3) ดูโฟลเดอร์ licenses<br>"
+            "ใช้เพื่อการเรียนและทดลอง ยังไม่ได้ทดสอบสำหรับตัดสินชิ้นงานจริงในไลน์ผลิต",
+        )
+
+    def closeEvent(self, event):
+        if not self._may_discard():
+            return event.ignore()
+        if self._process is not None:
+            self._process.finished.disconnect()
+            self._process.kill()
+            self._process.waitForFinished(2000)
+        self.worker.stop()
+        event.accept()

@@ -1,0 +1,7 @@
+# รุ่นที่ใช้สร้างไฟล์แจก ล็อกไว้เพื่อให้ build ซ้ำได้ผลเดิม
+PySide6-Essentials==6.12.1
+opencv-python==4.13.0.92
+numpy==2.5.5
+pyinstaller==6.22.3
+pytest==9.2.0
+ruff==0.17.7

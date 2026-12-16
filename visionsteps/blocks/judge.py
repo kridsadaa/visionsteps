@@ -1,0 +1,47 @@
+import cv2
+
+from .base import COLOR, Block, Choice, Number, Output, Port
+
+SIZED = ("measure", ("diameter", "w", "h", "area"))
+
+
+class Judge(Block):
+    id = "judge"
+    name = "ตัดสิน OK / NG"
+    help = "OK เมื่อจำนวนอยู่ในช่วง และทุกชิ้นมีขนาดอยู่ในช่วงที่ตั้งไว้"
+    order = 80
+    ports = (Port("objects", "ใช้ผลวัดจาก", kind="objects"),)
+    params = (
+        Number("count_min", "จำนวนน้อยสุด", 1, 0, 10000),
+        Number("count_max", "จำนวนมากสุด", 10, 0, 10000),
+        Choice("measure", "ตรวจขนาดด้วย", "none", (("none", "ไม่ตรวจขนาด"), ("diameter", "เส้นผ่านศูนย์กลาง (px)"), ("w", "ความกว้าง (px)"), ("h", "ความสูง (px)"), ("area", "พื้นที่ (px²)"))),
+        Number("low", "ขนาดเล็กสุด", 0.0, 0.0, 10000000.0, 1.0, show_if=SIZED),
+        Number("high", "ขนาดใหญ่สุด", 100.0, 0.0, 10000000.0, 1.0, show_if=SIZED),
+    )
+
+    def out_kind(self, kinds):
+        return COLOR
+
+    def run(self, inputs, p):
+        base, objects = inputs["image"], inputs["objects"]
+        bad = [] if p["measure"] == "none" else [o for o in objects if not p["low"] <= o[p["measure"]] <= p["high"]]
+        result = "OK" if p["count_min"] <= len(objects) <= p["count_max"] and not bad else "NG"
+        image = base.copy()
+        for o in bad:
+            cv2.rectangle(image, (o["x"], o["y"]), (o["x"] + o["w"], o["y"] + o["h"]), (0, 0, 255), 3)
+        color = (0, 160, 0) if result == "OK" else (0, 0, 255)
+        cv2.putText(image, f"{result}  count={len(objects)}", (12, 40), cv2.FONT_HERSHEY_SIMPLEX, 1.1, color, 3)
+        return Output(image, objects, result)
+
+    def code(self, v, p):
+        n, objs, out = v.n, v.objects, v.out
+        bad = "[]" if p["measure"] == "none" else f'[o for o in {objs} if not {p["low"]} <= o["{p["measure"]}"] <= {p["high"]}]'
+        return [
+            f"bad = {bad}",
+            f'result{n} = "OK" if {p["count_min"]} <= len({objs}) <= {p["count_max"]} and not bad else "NG"',
+            f"{out} = {v.inputs['image']}.copy()",
+            "for o in bad:",
+            f'    cv2.rectangle({out}, (o["x"], o["y"]), (o["x"] + o["w"], o["y"] + o["h"]), (0, 0, 255), 3)',
+            f'color = (0, 160, 0) if result{n} == "OK" else (0, 0, 255)',
+            f'cv2.putText({out}, f"{{result{n}}}  count={{len({objs})}}", (12, 40), cv2.FONT_HERSHEY_SIMPLEX, 1.1, color, 3)',
+        ]
