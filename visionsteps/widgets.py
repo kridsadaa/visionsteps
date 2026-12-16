@@ -297,7 +297,7 @@ class ParamPanel(QWidget):
         form = QFormLayout(self._body)
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
         if index is None:
-            form.addRow(WrapLabel("กด \"+ เพิ่มขั้นตอน\" ทางซ้ายเพื่อเริ่ม\nหรือเลือกเมนู ตัวอย่าง → งานสำเร็จรูป"))
+            form.addRow(WrapLabel("เพิ่มขั้นตอนจากทางซ้ายเพื่อเริ่ม\nหรือเลือกเมนู ตัวอย่าง → งานสำเร็จรูป"))
             return
         step = pipe.steps[index]
         block = step.block
