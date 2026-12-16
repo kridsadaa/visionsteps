@@ -90,4 +90,6 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           awk -v v="$version" '/^## /{on=($2==v); next} on' CHANGELOG.md > notes.md
           { echo; echo '### SHA-256'; echo '```'; cat dist/*.sha256; echo '```'; } >> notes.md
-          gh release create "$GITHUB_REF_NAME" dist/*.zip dist/*.sha256 --verify-tag --title "VisionSteps $version" --notes-file notes.md
+          # tag ที่มีขีด เช่น v0.2.0-beta.1 เป็นรุ่นทดลอง และไม่กลายเป็นรุ่นล่าสุดในหน้า Releases
+          case "$version" in *-*) kind=(--prerelease --latest=false) ;; *) kind=() ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/*.zip dist/*.sha256 --verify-tag --title "VisionSteps $version" --notes-file notes.md "${kind[@]}"

@@ -42,3 +42,5 @@ class Invert(Block):
 2. เพิ่มหัวข้อ `## <เวอร์ชัน>` ใน `CHANGELOG.md` เนื้อหานี้จะเป็นข้อความใน release
 3. commit แล้วรอ CI ผ่าน
 4. `git tag -a v0.2.0 -m "VisionSteps 0.2.0"` แล้ว `git push origin v0.2.0`
+
+รุ่นทดลองใช้เลขอย่าง `0.2.0-beta.1` จะออกเป็น pre-release และลิงก์ดาวน์โหลดรุ่นล่าสุดยังชี้รุ่นเดิม
