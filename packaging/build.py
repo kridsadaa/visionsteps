@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -28,6 +29,30 @@ README = f"""VisionSteps {__version__}
 โปรแกรมไม่มีลายเซ็นดิจิทัล Windows จึงอาจเตือนครั้งแรก ตรวจไฟล์ได้ด้วย SHA-256 ในหน้า Releases
 ซอร์สโค้ด: https://github.com/kridsadaa/visionsteps
 """
+
+
+VERSION_INFO = """VSVersionInfo(
+  ffi=FixedFileInfo(filevers={numbers}, prodvers={numbers}, mask=0x3f, flags=0, OS=0x40004, fileType=1, subtype=0, date=(0, 0)),
+  kids=[
+    StringFileInfo([StringTable("040904B0", [
+      StringStruct("CompanyName", "kridsadaa (open source)"),
+      StringStruct("ProductName", "VisionSteps"),
+      StringStruct("FileDescription", "VisionSteps - learn image processing step by step"),
+      StringStruct("FileVersion", "{version}"),
+      StringStruct("ProductVersion", "{version}"),
+      StringStruct("InternalName", "VisionSteps"),
+      StringStruct("OriginalFilename", "VisionSteps.exe"),
+      StringStruct("LegalCopyright", "Copyright (c) 2026 kridsadaa. MIT License."),
+      StringStruct("Comments", "https://github.com/kridsadaa/visionsteps"),
+    ])]),
+    VarFileInfo([VarStruct("Translation", [0x0409, 1200])]),
+  ],
+)
+"""
+
+
+def sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def collect_licenses(target: Path) -> None:
@@ -51,14 +76,26 @@ def main() -> None:
     dist, work = ROOT / "dist", ROOT / "build"
     for folder in (dist, work):
         shutil.rmtree(folder, ignore_errors=True)
+    work.mkdir()
+    info = work / "version.txt"
+    numbers = (*map(int, __version__.split("-")[0].split(".")), 0)
+    info.write_text(VERSION_INFO.format(numbers=numbers, version=__version__), encoding="utf-8")
     subprocess.run(
-        [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir", "--windowed", "--name", "VisionSteps",
-         "--paths", ROOT, "--collect-submodules", "visionsteps", "--distpath", dist, "--workpath", work, "--specpath", work,
+        [sys.executable, "-m", "PyInstaller", "--noconfirm", "--onedir", "--windowed", "--name", "VisionSteps",
+         "--paths", ROOT, "--collect-submodules", "visionsteps", "--icon", ROOT / "packaging/icon.ico", "--version-file", info,
+         "--add-data", f"{ROOT / 'visionsteps/icon.png'}:visionsteps", "--distpath", dist, "--workpath", work, "--specpath", work,
          *(x for m in ("tkinter", "pytest", "PySide6.QtNetwork") for x in ("--exclude-module", m)), ROOT / "packaging/launcher.py"],
         check=True, cwd=ROOT,
     )
     app = dist / name
-    (dist / "VisionSteps").rename(app)
+    for attempt in range(20):  # โปรแกรมป้องกันไวรัสอาจกำลังสแกนไฟล์ที่เพิ่งสร้าง
+        try:
+            (dist / "VisionSteps").rename(app)
+            break
+        except PermissionError:
+            if attempt == 19:
+                raise
+            time.sleep(1)
     for f in sorted((app / "_internal").rglob("*")):
         if f.is_file() and (f.name.startswith(UNUSED) or f.parent.name in UNUSED_PLUGINS or f.name.startswith("qsvg")):
             f.unlink()
@@ -75,10 +112,11 @@ def main() -> None:
             raise SystemExit(f"ทดสอบ .exe ไม่ผ่าน (exit {code})")
 
     archive = Path(shutil.make_archive(str(dist / name), "zip", dist, name))
-    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    digest, exe_digest = sha256(archive), sha256(app / "VisionSteps.exe")
     (dist / f"{name}.zip.sha256").write_text(f"{digest}  {archive.name}\n", encoding="ascii", newline="\n")
+    (dist / "VisionSteps.exe.sha256").write_text(f"{exe_digest}  VisionSteps.exe\n", encoding="ascii", newline="\n")
     size = sum(f.stat().st_size for f in app.rglob("*") if f.is_file())
-    print(f"{archive.name}: zip {archive.stat().st_size / 1e6:.0f} MB, แตกแล้ว {size / 1e6:.0f} MB\nSHA-256 {digest}")
+    print(f"{archive.name}: zip {archive.stat().st_size / 1e6:.0f} MB, แตกแล้ว {size / 1e6:.0f} MB\nSHA-256 {digest}\nSHA-256 ของ .exe {exe_digest}")
 
 
 if __name__ == "__main__":

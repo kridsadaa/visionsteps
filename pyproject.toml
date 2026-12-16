@@ -20,6 +20,7 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
 packages = ["visionsteps", "visionsteps.blocks"]
+package-data = { visionsteps = ["icon.png"] }
 
 [tool.setuptools.dynamic]
 version = { attr = "visionsteps.__version__" }

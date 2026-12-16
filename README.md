@@ -13,9 +13,9 @@
 1. ดาวน์โหลด zip จาก [Releases](https://github.com/kridsadaa/visionsteps/releases/latest)
 2. แตก zip **ทั้งโฟลเดอร์** แล้วเปิด `VisionSteps.exe`
 
-ใช้กับ Windows 10/11 64-bit ไม่ต้องติดตั้ง Python หรือ OpenCV และใช้งานได้โดยไม่มีอินเทอร์เน็ต โปรแกรมยังไม่มีลายเซ็นดิจิทัล Windows จึงอาจเตือนครั้งแรก
+ใช้กับ Windows 10/11 64-bit ไม่ต้องติดตั้ง Python หรือ OpenCV และใช้งานได้โดยไม่มีอินเทอร์เน็ต โปรแกรมยังไม่มีลายเซ็นดิจิทัล Windows หรือโปรแกรมป้องกันไวรัสจึงอาจเตือนว่าเป็นโปรแกรมที่ไม่รู้จัก เครื่องขององค์กรให้ฝ่าย IT ตรวจและอนุญาตก่อน ค่า SHA-256 ของ zip และ `.exe` อยู่ในหน้า release
 
-ตรวจว่าไฟล์สร้างจาก repo นี้จริง: `gh attestation verify VisionSteps-0.1.0-windows-x64.zip --repo kridsadaa/visionsteps`
+ตรวจว่าไฟล์สร้างจาก repo นี้จริง: `gh attestation verify VisionSteps-<เวอร์ชัน>-windows-x64.zip --repo kridsadaa/visionsteps`
 
 ## เริ่มใช้
 

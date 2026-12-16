@@ -67,6 +67,7 @@ def self_test(app, window, report: str, screenshot: str | None) -> None:
 
     @guarded
     def check():
+        assert not app.windowIcon().isNull(), "ไม่พบไอคอน"
         last = window.results[window.pipe.steps[-1].id].output
         assert (last.result, len(last.objects)) == ("NG", 8), (last.result, len(last.objects))
         if screenshot:
@@ -98,11 +99,13 @@ def main() -> int:
         return run_script(args.run_script, args.log)
 
     from PySide6.QtCore import Qt
+    from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import QApplication
 
     from .window import MainWindow
 
     app = QApplication(sys.argv[:1])
+    app.setWindowIcon(QIcon(str(Path(__file__).with_name("icon.png"))))
     app.setStyle("Fusion")
     app.styleHints().setColorScheme(Qt.ColorScheme.Light)
     app.setStyleSheet(STYLE)
