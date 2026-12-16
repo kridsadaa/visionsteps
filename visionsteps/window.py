@@ -10,9 +10,10 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from PySide6.QtCore import QProcess, Qt
+from PySide6.QtCore import QProcess, QSettings, Qt
 from PySide6.QtGui import QAction, QFontDatabase, QKeySequence
 from PySide6.QtWidgets import (
+    QButtonGroup,
     QFileDialog,
     QGroupBox,
     QHBoxLayout,
@@ -28,6 +29,7 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QSplitter,
+    QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -38,7 +40,8 @@ from PySide6.QtWidgets import (
 from . import __version__, samples
 from .blocks import BLOCKS
 from .blocks.base import StepError
-from .engine import Pipeline
+from .canvas import Canvas, settle
+from .engine import SOURCE, Pipeline
 from .export import to_python
 from .imagefile import PATTERN, read_image, write_png
 from .imageview import ImageView
@@ -47,6 +50,11 @@ from .worker import Worker
 
 JOB_FILTER = "งาน VisionSteps (*.vsteps)"
 COLUMNS = (("x", "x"), ("y", "y"), ("w", "กว้าง"), ("h", "สูง"), ("area", "พื้นที่"), ("diameter", "เส้นผ่านศูนย์กลาง"))
+VIEW_WIDTHS = {"canvas": [480, 590, 290], "list": [270, 780, 310]}
+
+
+def settings() -> QSettings:
+    return QSettings(QSettings.defaultFormat(), QSettings.Scope.UserScope, "VisionSteps", "VisionSteps")
 
 
 class MainWindow(QMainWindow):
@@ -90,11 +98,33 @@ class MainWindow(QMainWindow):
         buttons = QHBoxLayout()
         for b in (self.up, self.down, self.delete):
             buttons.addWidget(b)
-        left = QGroupBox("ขั้นตอน (ทำจากบนลงล่าง)")
-        box = QVBoxLayout(left)
+        as_list = QWidget()
+        box = QVBoxLayout(as_list)
+        box.setContentsMargins(0, 0, 0, 0)
         box.addWidget(self.add_button)
         box.addWidget(self.steps, 1)
         box.addLayout(buttons)
+        self.canvas = Canvas()
+        self.canvas.edited.connect(self._canvas_edit)
+        self.canvas.selected.connect(self._canvas_select)
+        self.views = QStackedWidget()
+        self.views.addWidget(self.canvas)
+        self.views.addWidget(as_list)
+        self.view_buttons, switch = {}, QHBoxLayout()
+        switch.setSpacing(0)
+        group = QButtonGroup(self)
+        for name, text in (("canvas", "ผัง"), ("list", "รายการ")):
+            button = QPushButton(text, checkable=True)
+            button.setStyleSheet("QPushButton:checked { background: #d5e6f7; color: #10243a; font-weight: 600; }")
+            button.clicked.connect(lambda _=False, n=name: self.show_view(n))
+            group.addButton(button)
+            switch.addWidget(button)
+            self.view_buttons[name] = button
+        switch.addStretch(1)
+        left = QGroupBox("ขั้นตอน (ทำจากบนลงล่าง)")
+        box = QVBoxLayout(left)
+        box.addLayout(switch)
+        box.addWidget(self.views, 1)
 
         self.before, self.after = ImageView(), ImageView()
         self.before.clicked.connect(self._picked)
@@ -160,11 +190,14 @@ class MainWindow(QMainWindow):
         right = QGroupBox("ปรับค่า")
         QVBoxLayout(right).addWidget(scroll)
 
-        split = QSplitter()
+        self.split = split = QSplitter()
         for w in (left, center, right):
             split.addWidget(w)
         split.setStretchFactor(1, 1)
-        split.setSizes([270, 780, 310])
+        self._widths = dict(VIEW_WIDTHS)
+        self.view_name = ""
+        saved = settings().value("steps_view")
+        self.show_view(saved if saved in VIEW_WIDTHS else "canvas", remember=False)
         self.setCentralWidget(split)
         self.pixel = QLabel()
         self.timing = QLabel()
@@ -215,6 +248,19 @@ class MainWindow(QMainWindow):
         self._action(sample, "งานสำเร็จรูป: นับแหวนและตัดสิน OK/NG", self.load_example)
         self._action(self.menuBar().addMenu("ช่วยเหลือ"), "เกี่ยวกับ VisionSteps", self._about)
 
+    def show_view(self, name, remember=True):
+        """สลับผังกับรายการ แต่ละแบบจำความกว้างที่ผู้ใช้ปรับไว้ระหว่างเปิดโปรแกรม"""
+        if name == self.view_name:
+            return
+        if self.view_name:
+            self._widths[self.view_name] = self.split.sizes()
+        self.view_name = name
+        self.views.setCurrentIndex(list(VIEW_WIDTHS).index(name))
+        self.view_buttons[name].setChecked(True)
+        self.split.setSizes(self._widths[name])
+        if remember:
+            settings().setValue("steps_view", name)
+
     # ---------- แก้ไขขั้นตอน ----------
     @property
     def index(self) -> int | None:
@@ -224,11 +270,11 @@ class MainWindow(QMainWindow):
     def _snapshot(self):
         return json.dumps(self.pipe.to_dict(), sort_keys=True)
 
-    def _checkpoint(self, key=""):
+    def _checkpoint(self, key="", state=None):
         """เก็บสถานะก่อนแก้ ลากแถบเลื่อนต่อเนื่องนับเป็นการแก้ครั้งเดียว"""
         now = time.monotonic()
         if not (key and key == self._last_edit[0] and now - self._last_edit[1] < 0.8):
-            self._undo.append(self._snapshot())
+            self._undo.append(state or self._snapshot())
             del self._undo[:-100]
         self._last_edit = (key, now)
         self._redo.clear()
@@ -238,7 +284,25 @@ class MainWindow(QMainWindow):
             target.append(self._snapshot())
             self.pipe = Pipeline.from_dict(json.loads(source.pop()))
             self._last_edit = ("", 0.0)
+            self.refresh(max(self.steps.currentRow(), 0))
+
+    def _canvas_edit(self, change):
+        """การแก้จากผัง: change(pipe) คืน id ของขั้นที่จะเลือก หรือ None ให้เลือกขั้นเดิม"""
+        state = self._snapshot()
+        current = self._current_id()
+        try:
+            chosen = change(self.pipe)
+        except StepError as e:
+            self.pipe = Pipeline.from_dict(json.loads(state))
             self.refresh(self.steps.currentRow())
+            return self.canvas.say(str(e))
+        if self._snapshot() != state:
+            self._checkpoint(state=state)
+            current = current if chosen is None else chosen
+            self.refresh(next((i for i, s in enumerate(self.pipe.steps) if s.id == current), -1))
+
+    def _canvas_select(self, step_id):
+        self.steps.setCurrentRow(next((i for i, s in enumerate(self.pipe.steps) if s.id == step_id), -1))
 
     def add_step(self, block_id):
         self._checkpoint()
@@ -339,7 +403,8 @@ class MainWindow(QMainWindow):
         self.panel.show_live(selected, result.output if result else None, size)
 
     def refresh(self, row=0):
-        """สร้างรายการขั้นตอนใหม่หลังเพิ่ม ลบ ย้าย หรือเปิดงาน"""
+        """สร้างรายการขั้นตอนใหม่หลังเพิ่ม ลบ ย้าย หรือเปิดงาน row = -1 คือเลือกภาพต้นฉบับ"""
+        settle(self.pipe)
         self.steps.blockSignals(True)
         self.steps.clear()
         for step in self.pipe.steps:
@@ -347,7 +412,7 @@ class MainWindow(QMainWindow):
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(Qt.CheckState.Checked if step.enabled else Qt.CheckState.Unchecked)
             self.steps.addItem(item)
-        self.steps.setCurrentRow(min(max(row, 0), len(self.pipe.steps) - 1))
+        self.steps.setCurrentRow(min(row, len(self.pipe.steps) - 1))
         self.steps.blockSignals(False)
         self._label_steps()
         self.panel.show_step(self.pipe, self.index)
@@ -363,9 +428,14 @@ class MainWindow(QMainWindow):
     def _selected(self, _row):
         self.panel.show_step(self.pipe, self.index)
         self._buttons()
+        self.canvas.select(self._current_id())
         self._show_images()
 
+    def _current_id(self):
+        return SOURCE if self.index is None else self.pipe.steps[self.index].id
+
     def _changed(self):
+        self.canvas.sync(self.pipe, self._current_id())
         self.undo_action.setEnabled(bool(self._undo))
         self.redo_action.setEnabled(bool(self._redo))
         name = self.job_path.stem if self.job_path else "งานใหม่"
@@ -393,6 +463,7 @@ class MainWindow(QMainWindow):
                 mark = "  ✖" if result.error else "  ⚠" if result.warning else ""
             self.steps.item(i).setText(f"{i + 1}. {step.block.name}{mark}")
         self.steps.blockSignals(False)
+        self.canvas.show_results(self.results, self.source)
 
     def _show_images(self):
         step = None if self.index is None else self.pipe.steps[self.index]
@@ -487,7 +558,9 @@ class MainWindow(QMainWindow):
         return self.save_job() if box.clickedButton() is save else box.clickedButton() is drop
 
     def _replace(self, pipe, path):
+        settle(pipe)
         self.pipe, self.job_path = pipe, path
+        self.canvas.reset_view()
         self._undo.clear()
         self._redo.clear()
         self._saved = self._snapshot()

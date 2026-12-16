@@ -19,8 +19,11 @@ class Step:
     id: int
     block_id: str
     params: dict
-    inputs: dict  # ชื่อช่อง -> "prev" | "auto" | "source" | id ของขั้นตอน
+    # ชื่อช่อง -> "prev" | "auto" | "source" | id ของขั้นตอน
+    # ขั้นที่ไม่มีช่องภาพ (ตัดสิน OK/NG) อาจมี "image" เพิ่ม คือภาพที่ส่งผ่านเมื่อขั้นนี้ถูกปิดหรือลบ
+    inputs: dict
     enabled: bool = True
+    pos: tuple[float, float] | None = None  # ตำแหน่งบนผัง None = จัดให้อัตโนมัติ
 
     @property
     def block(self) -> Block:
@@ -48,9 +51,17 @@ class StepResult:
     input_image: np.ndarray | None = None
 
 
+def _pos(value) -> tuple[float, float] | None:
+    """ตำแหน่งจากไฟล์ ค่าที่ไม่ใช่ตัวเลขปกติถือว่าไม่มีตำแหน่ง"""
+    if isinstance(value, (list, tuple)) and len(value) == 2 and all(type(v) in (int, float) and abs(v) <= 1e6 for v in value):
+        return float(value[0]), float(value[1])
+    return None
+
+
 @dataclass
 class Pipeline:
     steps: list[Step] = field(default_factory=list)
+    source_pos: tuple[float, float] | None = None
 
     # ---------- แก้ไขลำดับ ----------
     def add(self, block_id: str, params: dict | None = None, at: int | None = None) -> Step:
@@ -61,17 +72,38 @@ class Pipeline:
             block.clean(params or {}),
             {port.key: port.default for port in block.ports},
         )
-        self.steps.insert(len(self.steps) if at is None else at, step)
+        at = len(self.steps) if at is None else at
+        if at < len(self.steps):
+            self._follow_order(at, SOURCE)
+        self.steps.insert(at, step)
         return step
 
     def remove(self, index: int) -> None:
+        """ลบขั้นตอน แล้วต่อขั้นที่เคยใช้ภาพของขั้นนี้เข้ากับต้นทางของขั้นนี้แทน"""
+        gone, last = self.steps[index], index == len(self.steps) - 1
+        before = self.wire(index, "image")
+        parents = [r for r in (before, *self._parents(index)) if r != SOURCE]
+        for i, step in enumerate(self.steps[index + 1:], index + 1):
+            for key, ref in list(step.inputs.items()):
+                port = next((p for p in step.block.ports if p.key == key), None)
+                if (port and port.kind != "image") or self.wire(i, key) != gone.id:
+                    continue
+                if port and port.default == "auto":
+                    step.inputs[key] = "auto"
+                elif ref != "prev" or gone.inputs.get("image", "prev") != "prev":
+                    step.inputs[key] = before
         del self.steps[index]
         self.repair()
+        # ลบผลของงานแล้ว ขั้นที่อยู่ก่อนมันเป็นผลแทน ไม่ใช่กิ่งอื่นที่บังเอิญอยู่ท้ายรายการ
+        if last and parents and not self.final_refusal(parents[0]):
+            self.set_final(parents[0])
 
     def move(self, index: int, offset: int) -> int:
         new = index + offset
         if not 0 <= new < len(self.steps):
             return index
+        for i in range(min(index, new), min(max(index, new) + 2, len(self.steps))):
+            self._follow_order(i)
         self.steps.insert(new, self.steps.pop(index))
         self.repair()
         return new
@@ -89,6 +121,168 @@ class Pipeline:
                     allowed.add(SOURCE)
                 if step.inputs.get(port.key) not in allowed:
                     step.inputs[port.key] = port.default
+            if not self._has_image_port(step) and step.inputs.get("image", SOURCE) not in {SOURCE} | {s.id for s in self.steps[:i]}:
+                del step.inputs["image"]
+
+    # ---------- ต่อสาย ----------
+    @staticmethod
+    def _has_image_port(step: Step) -> bool:
+        return any(p.key == "image" for p in step.block.ports)
+
+    def wire(self, index: int, key: str):
+        """ต้นทางที่ต่อไว้จริง นับขั้นที่ปิดด้วย คืน "source" | id | "auto" หรือ None เมื่อยังไม่มีการวัดให้ใช้"""
+        step = self.steps[index]
+        ref = step.inputs.get(key, "prev")
+        if ref != "prev":
+            return ref
+        if any(p.key == key and p.kind == "objects" for p in step.block.ports):
+            found = [s for s in self.steps[:index] if s.block.makes_objects]
+            found = [s for s in found if s.enabled] or found
+            return found[-1].id if found else None
+        return self.steps[index - 1].id if index else SOURCE
+
+    def _parents(self, index: int) -> list[int]:
+        refs = (self.wire(index, p.key) for p in self.steps[index].block.ports)
+        return [r for r in refs if type(r) is int]
+
+    def _uses(self, step_id: int, target: int) -> bool:
+        """step_id ใช้ผลของ target ไม่ว่าทางตรงหรือผ่านขั้นอื่น"""
+        todo, seen = [step_id], set()
+        while todo:
+            at = todo.pop()
+            if at == target:
+                return True
+            if at not in seen:
+                seen.add(at)
+                todo += self._parents(self._index(at))
+        return False
+
+    def _follow_order(self, index: int, *also) -> None:
+        """สายภาพที่ต่อจากขั้นก่อนหน้าพอดี ให้ตามลำดับในรายการ การเพิ่มหรือเลื่อนจึงแทรกในสายงานเดิม"""
+        step = self.steps[index]
+        before = self.steps[index - 1].id if index else SOURCE
+        if self._has_image_port(step) and step.inputs["image"] == before and (before != SOURCE or SOURCE in also):
+            step.inputs["image"] = "prev"
+
+    def _freeze(self) -> set:
+        """แปลงสาย "prev" เป็นต้นทางจริงก่อนเปลี่ยนลำดับ
+
+        "auto" ไม่ต้องแปลง เพราะหาภาพย้อนตามสายภาพเข้า ไม่ได้ขึ้นกับลำดับในรายการ
+        """
+        frozen = {}
+        for i, step in enumerate(self.steps):
+            keys = [p.key for p in step.block.ports]
+            for key in keys:
+                if step.inputs[key] == "prev" and self.wire(i, key) is not None:
+                    frozen[step.id, key] = self.wire(i, key)
+            if not self._has_image_port(step) and "image" not in step.inputs:
+                ref = self.wire(i, keys[0]) if step.enabled else None
+                frozen[step.id, "image"] = self.wire(i, "image") if ref is None else ref
+        for (step_id, key), ref in frozen.items():
+            self.steps[self._index(step_id)].inputs[key] = ref
+        return set(frozen)
+
+    def _thaw(self, frozen: set) -> None:
+        """สายที่ยังได้ต้นทางเดิมเมื่อเขียนเป็น "prev" ให้กลับเป็น "prev" รายการจะได้เลื่อนขั้นตอนต่อได้ตามเดิม"""
+        self.repair()
+        for i, step in enumerate(self.steps):
+            for key, ref in list(step.inputs.items()):
+                if (step.id, key) in frozen:
+                    del step.inputs[key]
+                    if self.wire(i, key) != ref:
+                        step.inputs[key] = ref
+                    elif any(p.key == key for p in step.block.ports):
+                        step.inputs[key] = "prev"
+
+    def _sort(self) -> None:
+        """เรียงให้ต้นทางมาก่อนเสมอ โดยคงลำดับเดิมให้มากที่สุด"""
+        needs = {s.id: set(self._parents(i)) for i, s in enumerate(self.steps)}
+        rest, done, ids = list(self.steps), [], {SOURCE}
+        while rest:
+            ready = [s for s in rest if needs[s.id] <= ids]
+            # ภาพที่ส่งผ่านขั้นที่ปิดควรมาก่อนด้วย แต่ยอมได้ถ้าจะทำให้วน
+            step = next((s for s in ready if s.inputs.get("image", "prev") in ids | {"prev"}), ready[0])
+            rest.remove(step)
+            done.append(step)
+            ids.add(step.id)
+        self.steps = done
+
+    def refusal(self, step_id: int, key: str, ref) -> str:
+        """เหตุผลที่ต่อสายนี้ไม่ได้ ว่าง = ต่อได้"""
+        step = self.steps[self._index(step_id)]
+        port = next((p for p in step.block.ports if p.key == key), None)
+        if port is None:
+            return "ขั้นนี้ไม่มีช่องนี้"
+        if ref == "auto" and port.default == "auto":
+            return ""
+        origin = next((s for s in self.steps if s.id == ref), None)
+        if ref != SOURCE and origin is None:
+            return "ไม่พบขั้นต้นทาง"
+        if port.kind == "objects" and not (origin and origin.block.makes_objects):
+            return "ช่องนี้รับผลวัด ให้ต่อจากขั้น \"หาและวัดวัตถุ\""
+        if ref == step_id:
+            return "ต่อเข้าตัวเองไม่ได้"
+        if origin and self._uses(ref, step_id):
+            return "ต่อไม่ได้ สายจะวนกลับมาที่ขั้นเดิม"
+        return ""
+
+    def connect(self, step_id: int, key: str, ref) -> None:
+        """ต่อผลของ ref ("source" หรือ id) เข้าช่อง key และเรียงลำดับใหม่เมื่อจำเป็น"""
+        reason = self.refusal(step_id, key, ref)
+        if reason:
+            raise StepError(reason)
+        index = self._index(step_id)
+        step = self.steps[index]
+        late = type(ref) is int and self._index(ref) > index
+        frozen = self._freeze() if late else set()
+        step.inputs[key] = ref
+        if not self._has_image_port(step):
+            step.inputs["image"] = ref  # ปิดขั้นนี้แล้วได้ภาพจากต้นทางใหม่
+        if late:
+            self._sort()
+            self._thaw(frozen - {(step_id, key), (step_id, "image")})
+
+    def insert_refusal(self, block_id: str, step_id: int, key: str) -> str:
+        index = self._index(step_id)
+        ref = self.wire(index, key)
+        if next(p.kind for p in self.steps[index].block.ports if p.key == key) == "objects":
+            return "แทรกบนสายผลวัดไม่ได้ ให้วางบนสายภาพ"
+        if ref == "auto":
+            return "สายนี้ต่อให้อัตโนมัติ แทรกไม่ได้"
+        kind = BLOCKS[block_id].ports[0].kind
+        if kind == "objects" and (ref == SOURCE or not self.steps[self._index(ref)].block.makes_objects):
+            return "ขั้นนี้ต้องต่อจาก \"หาและวัดวัตถุ\""
+        return ""
+
+    def insert(self, block_id: str, step_id: int, key: str) -> Step:
+        """แทรก block กลางสายภาพที่เข้าช่อง key ของ step_id"""
+        reason = self.insert_refusal(block_id, step_id, key)
+        if reason:
+            raise StepError(reason)
+        index = self._index(step_id)
+        ref, target = self.wire(index, key), self.steps[index]
+        frozen = self._freeze()
+        step = self.add(block_id)
+        self.steps.insert(index, self.steps.pop())
+        first = step.block.ports[0].key
+        step.inputs[first] = ref
+        target.inputs[key] = step.id
+        self._thaw(frozen | {(step.id, first), (step_id, key)})
+        return step
+
+    def final_refusal(self, step_id: int) -> str:
+        if any(step_id in self._parents(i) for i in range(len(self.steps))):
+            return "ขั้นนี้มีขั้นอื่นใช้ต่ออยู่ ผลของงานต้องเป็นปลายสาย"
+        return ""
+
+    def set_final(self, step_id: int) -> None:
+        """ให้ขั้นปลายสายนี้เป็นผลของงาน คือย้ายไปท้ายรายการ"""
+        reason = self.final_refusal(step_id)
+        if reason:
+            raise StepError(reason)
+        frozen = self._freeze()
+        self.steps.append(self.steps.pop(self._index(step_id)))
+        self._thaw(frozen)
 
     # ---------- หาต้นทาง ----------
     def _index(self, step_id: int) -> int:
@@ -176,14 +370,18 @@ class Pipeline:
 
     # ---------- ไฟล์งาน ----------
     def to_dict(self) -> dict:
-        return {
+        data = {
             "app": "VisionSteps",
             "version": FILE_VERSION,
             "steps": [
                 {"id": s.id, "block": s.block_id, "enabled": s.enabled, "inputs": dict(s.inputs), "params": dict(s.params)}
+                | ({"pos": list(s.pos)} if s.pos else {})
                 for s in self.steps
             ],
         }
+        if self.source_pos:
+            data["source_pos"] = list(self.source_pos)
+        return data
 
     @classmethod
     def from_dict(cls, data) -> Pipeline:
@@ -194,7 +392,7 @@ class Pipeline:
             raise ValueError("ไฟล์งานไม่ระบุเวอร์ชัน")
         if version > FILE_VERSION:
             raise ValueError("ไฟล์งานนี้มาจากโปรแกรมรุ่นใหม่กว่า กรุณาอัปเดต VisionSteps")
-        pipe, seen = cls(), set()
+        pipe, seen = cls(source_pos=_pos(data.get("source_pos"))), set()
         for raw in data["steps"]:
             if not isinstance(raw, dict):
                 raise ValueError("ไฟล์งานเสียหาย")
@@ -210,6 +408,8 @@ class Pipeline:
             for port in block.ports:
                 ref = wires.get(port.key, port.default)
                 inputs[port.key] = ref if type(ref) in (str, int) else port.default
-            pipe.steps.append(Step(sid, block.id, block.clean(raw.get("params")), inputs, raw.get("enabled", True) is not False))
+            if "image" not in inputs and type(wires.get("image")) in (str, int):
+                inputs["image"] = wires["image"]
+            pipe.steps.append(Step(sid, block.id, block.clean(raw.get("params")), inputs, raw.get("enabled", True) is not False, _pos(raw.get("pos"))))
         pipe.repair()
         return pipe
