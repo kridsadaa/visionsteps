@@ -17,6 +17,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 
 from visionsteps import samples
 from visionsteps.blocks import BLOCKS
+from visionsteps.blocks.base import Output
 from visionsteps.engine import Pipeline
 from visionsteps.export import to_python
 from visionsteps.imageview import GRAB
@@ -377,9 +378,9 @@ def test_otsu_shows_its_cut_but_cannot_be_dragged(app, win):
     add(app, win, "threshold", {"method": "otsu"})
     win.panel.show_step(win.pipe, 0)
     win._show_tool()
-    wait(app, lambda: "Otsu" in win.panel.note.text())
+    wait(app, lambda: "Otsu" in win.panel.info.note.text())
     chart = win.panel.histogram
-    assert not chart.editable and 80 < chart.cut < 205 and str(chart.cut) in win.panel.note.text()
+    assert not chart.editable and 80 < chart.cut < 205 and str(chart.cut) in win.panel.info.note.text()
     QTest.mouseClick(chart, LEFT, NONE, QPoint(20, 50))
     assert not win._undo
 
@@ -417,12 +418,40 @@ def blobs():
     return img
 
 
+def test_changing_notes_do_not_move_the_fields(app, win):
+    add(app, win, "contours", image=blobs())
+    step, size = win.pipe.steps[win.index], (800, 600)
+    places = set()
+    for note in ("นับได้ 1 ชิ้น", "", "นับได้ 1 ชิ้น\nไม่นับเพราะเล็กไป 12 ชิ้น ใหญ่ไป 3 ชิ้น", "ยาว " * 200):
+        win.panel.show_live(step, Output(None, note=note), size)
+        for _ in range(5):
+            app.processEvents()
+        assert win.panel.info.note.text() == note
+        places.add((win.panel.info.height(), *((f.mapTo(win, f.rect().topLeft()).y(), f.width()) for f in win.panel.fields.values())))
+    assert len(places) == 1, places
+
+
+@pytest.mark.parametrize("count, low, expected", [
+    ((4, 4), 0, "4 ชิ้น"),
+    ((4, 4), 100, "เสีย 3 จาก 4 ชิ้น"),
+    ((5, 5), 0, "พบ 4 ชิ้น\nต้องการ 5"),
+    ((5, 9), 100, "พบ 4 ชิ้น\nต้องการ 5 ถึง 9\nเสีย 3 จาก 4 ชิ้น"),
+    ((9, 5), 0, "ตั้งช่วงจำนวนผิด"),
+])
+def test_verdict_says_how_many_are_bad(count, low, expected):
+    objects = [{"x": 0, "y": 0, "w": w, "h": 40, "area": 40 * w, "diameter": w} for w in (40, 40, 40, 200)]
+    block = BLOCKS["judge"]
+    p = block.clean({"count_min": count[0], "count_max": count[1], "measure": "w", "low": low, "high": 300})
+    out = block.run({"image": blobs(), "objects": objects}, p)
+    assert out.summary == expected and out.result == ("OK" if expected == "4 ชิ้น" else "NG")
+
+
 def test_click_an_object_keeps_its_size_only(app, win):
     view = add(app, win, "contours", image=blobs())
     QTest.mouseClick(view.viewport(), LEFT, NONE, at(view, 120, 120))
     wait(app, lambda: len(win.results[1].output.objects) == 3)
     assert len(win._undo) == 1
-    assert "เล็กไป 1" in win.panel.note.text() and "ใหญ่ไป 1" in win.panel.note.text()
+    assert "เล็กไป 1" in win.panel.info.note.text() and "ใหญ่ไป 1" in win.panel.info.note.text()
     drag(view, (50, 50), (500, 500))
     wait(app, lambda: len(win.results[1].output.objects) == 4)
     edits = len(win._undo)
@@ -434,7 +463,7 @@ def test_judge_limits_from_measured_objects(app, win):
     win.load_image(blobs())
     win.add_step("contours")
     add(app, win, "judge", {"measure": "w", "count_max": 2})
-    assert win.results[2].output.result == "NG" and "NG: จำนวน" in win.panel.note.text()
+    assert win.results[2].output.result == "NG" and "NG: จำนวน" in win.panel.info.note.text()
     win.panel.action.click()
     assert len(win._undo) == 1
     wait(app, lambda: win.results[2].output.result == "OK")

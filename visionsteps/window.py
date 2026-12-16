@@ -171,7 +171,8 @@ class MainWindow(QMainWindow):
         self.verdict = QLabel("-")
         self.verdict.setObjectName("verdict")
         self.verdict.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.verdict.setMinimumWidth(130)
+        self.verdict.setFixedWidth(130)  # ข้อความเปลี่ยนตามภาพสดได้โดยตารางไม่ขยับ
+        self.verdict.setWordWrap(True)
         self.table = QTableWidget(0, len(COLUMNS))
         self.table.setHorizontalHeaderLabels([t for _, t in COLUMNS])
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
@@ -224,7 +225,10 @@ class MainWindow(QMainWindow):
         scroll.setWidget(inner)
         right = QGroupBox("ปรับค่า")
         self.right = right
-        QVBoxLayout(right).addWidget(scroll)
+        column = QVBoxLayout(right)
+        column.addWidget(scroll, 1)
+        column.addWidget(QLabel("<b>วิธีใช้และผลของขั้นนี้</b>"))
+        column.addWidget(self.panel.info)
 
         self.split = split = QSplitter()
         for w in (left, center, right):
@@ -759,7 +763,7 @@ class MainWindow(QMainWindow):
     def _show_images(self):
         step = None if self.index is None else self.pipe.steps[self.index]
         result = self.results.get(step.id) if step and step.enabled else None
-        before, after, note, objects, verdict = self.source, None, "", [], None
+        before, after, note, objects, verdict, summary = self.source, None, "", [], None, ""
         if result:
             before = result.input_image if result.input_image is not None else self.source
             after = result.output.image if result.output else None
@@ -773,7 +777,7 @@ class MainWindow(QMainWindow):
             if r.output and r.output.objects is not None:
                 objects = r.output.objects
             if r.output and r.output.result:
-                verdict = r.output.result
+                verdict, summary = r.output.result, r.output.summary
         self.before.set_image(before)
         self.after.set_image(after)
         self._tool_step = step.id if result and result.input_image is not None else None
@@ -781,7 +785,8 @@ class MainWindow(QMainWindow):
         self.message.setText(note)
         self.message.setVisible(bool(note))
         measured = any(r.output and r.output.objects is not None for r in self.results.values())
-        self.verdict.setText(f"{verdict or 'พบ'}\n{len(objects)} ชิ้น" if measured else "ยังไม่วัด")
+        lines = (summary or f"{len(objects)} ชิ้น").replace("\n", "<br>")
+        self.verdict.setText(f"{verdict or 'พบ'}<br><span style='font-size:12pt'>{lines}</span>" if measured else "ยังไม่วัด")
         self.rows.setCurrentIndex(0 if objects else 1)
         self.no_rows.setText(
             "ไม่พบชิ้นงาน ดูภาพหลังขั้นแยกวัตถุว่าชิ้นงานเป็นสีขาว และตรวจช่วงพื้นที่ที่ขั้นหาและวัดวัตถุ" if measured

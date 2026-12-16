@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QScrollArea,
     QSlider,
     QSpinBox,
     QVBoxLayout,
@@ -281,6 +282,37 @@ class HueBarView(QWidget):
             painter.drawPixmap(QRect(0, 50, width, 28), to_pixmap(cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)))
 
 
+class StepInfo(QScrollArea):
+    """วิธีใช้และผลล่าสุดของขั้นที่เลือก สูงคงที่ ข้อความที่เปลี่ยนตามภาพสดจึงไม่ดันตัวปรับค่า"""
+
+    HEIGHT = 135
+
+    def __init__(self):
+        super().__init__()
+        self.setWidgetResizable(True)
+        self.setFrameShape(QScrollArea.Shape.NoFrame)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setFixedHeight(self.HEIGHT)
+        self.help, self.note = WrapLabel("", "tool"), WrapLabel("", "note")
+        inner = QWidget()
+        column = QVBoxLayout(inner)
+        column.setContentsMargins(0, 0, 6, 0)
+        column.addWidget(self.help)
+        column.addWidget(self.note)
+        column.addStretch(1)
+        self.setWidget(inner)
+        self.show_help("")
+        self.show_note("")
+
+    def show_help(self, text):
+        self.help.setText(text)
+        self.help.setVisible(bool(text))
+
+    def show_note(self, text):
+        self.note.setText(text)
+        self.note.setVisible(bool(text))
+
+
 class ParamPanel(QWidget):
     param_changed = Signal(str, object)
     input_changed = Signal(str, object)
@@ -293,12 +325,13 @@ class ParamPanel(QWidget):
         self._layout.setContentsMargins(0, 0, 0, 0)
         self._body = None
         self._drags = 0
+        self.info = StepInfo()  # หน้าต่างวางไว้ใต้แผง นอกส่วนที่เลื่อน
         self._clear()
 
     def _clear(self):
         self.gesture = 0  # เลขของการลากที่ทำอยู่ 0 = ไม่ได้ลาก ใช้รวมการลากเป็นการแก้ครั้งเดียว
         self.editors, self.fields = {}, {}
-        self.frame = self.histogram = self.hue = self.note = self.action = None
+        self.frame = self.histogram = self.hue = self.action = None
 
     def _begin(self):
         self._drags += 1
@@ -332,6 +365,8 @@ class ParamPanel(QWidget):
             self._layout.removeWidget(self._body)
             self._body.deleteLater()
         self._clear()
+        self.info.show_help("" if index is None else pipe.steps[index].block.tool_help)
+        self.info.show_note("")
         self._body = QWidget()
         self._layout.addWidget(self._body)
         form = QFormLayout(self._body)
@@ -343,11 +378,6 @@ class ParamPanel(QWidget):
         block = step.block
         form.addRow(WrapLabel(f"<b>{index + 1}. {block.name}</b>"))
         form.addRow(WrapLabel(block.help, "hint"))
-        if block.tool_help:
-            form.addRow(WrapLabel(block.tool_help, "tool"))
-        self.note = WrapLabel("", "note")
-        self.note.hide()
-        form.addRow(self.note)
         if block.tool == "frame":
             self.frame = FrameEdit()
             self.frame.changed.connect(self.frame_changed)
@@ -405,14 +435,12 @@ class ParamPanel(QWidget):
 
     def show_live(self, step, output, size):
         """แสดงค่าและผลล่าสุดโดยไม่สร้างแผงใหม่ size = (กว้าง, สูง) ของภาพเข้า หรือ None ถ้ายังไม่มี"""
-        if step is None or self.note is None:
+        if step is None:
             return
         block, p = step.block, step.params
         for key, editor in self.editors.items():
             editor.show_value(p[key])
-        text = output.note if output else ""
-        self.note.setText(text)
-        self.note.setVisible(bool(text))
+        self.info.show_note(output.note if output else "")
         if self.frame and size:
             self.frame.show_frame(size, block.frame(size, p))
         if self.action:

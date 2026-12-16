@@ -109,6 +109,7 @@ class Output:
     result: str | None = None
     # ใช้แสดงในโปรแกรมเท่านั้น คำนวณใน run() เพราะอยู่นอกเธรดหน้าจอ
     note: str = ""  # ขั้นนี้ได้ผลอย่างไร และควรทำอะไรต่อ
+    summary: str = ""  # ข้อความสั้นบนป้ายผล ใต้ OK หรือ NG
     histogram: np.ndarray | None = None  # จำนวนพิกเซลของความสว่าง 0-255
     cut: int | None = None  # ค่าตัดที่ใช้จริง
 
