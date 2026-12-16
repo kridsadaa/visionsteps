@@ -50,7 +50,7 @@ def test_every_block(block_id, before):
     for params in variants(block):
         pipe = Pipeline()
         for b in before:
-            pipe.add(b)
+            pipe.add(b, {"x": 10, "y": 10, "w": 80, "h": 80} if b == "roi" else None)
         if block_id == "judge":
             pipe.add("contours")
         pipe.add(block_id, params)

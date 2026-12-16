@@ -1,3 +1,5 @@
+import math
+
 import cv2
 
 from .base import COLOR, Block, Choice, Number, Output, Port
@@ -8,8 +10,9 @@ SIZED = ("measure", ("diameter", "w", "h", "area"))
 class Judge(Block):
     id = "judge"
     name = "ตัดสิน OK / NG"
-    help = "OK เมื่อจำนวนอยู่ในช่วง และทุกชิ้นมีขนาดอยู่ในช่วงที่ตั้งไว้"
+    help = "OK เมื่อจำนวนอยู่ในช่วง และทุกชิ้นมีขนาดอยู่ในช่วงที่ตั้งไว้ เริ่มเร็วที่สุดโดยเปิดภาพชิ้นงานดี แล้วกดปุ่มตั้งเกณฑ์"
     order = 80
+    action_label = "ตั้งเกณฑ์จากชิ้นที่วัดได้ตอนนี้"
     ports = (Port("objects", "ใช้ผลวัดจาก", kind="objects"),)
     params = (
         Number("count_min", "จำนวนน้อยสุด", 1, 0, 10000),
@@ -31,7 +34,35 @@ class Judge(Block):
             cv2.rectangle(image, (o["x"], o["y"]), (o["x"] + o["w"], o["y"] + o["h"]), (0, 0, 255), 3)
         color = (0, 160, 0) if result == "OK" else (0, 0, 255)
         cv2.putText(image, f"{result}  count={len(objects)}", (12, 40), cv2.FONT_HERSHEY_SIMPLEX, 1.1, color, 3)
-        return Output(image, objects, result)
+        return Output(image, objects, result, note=self._why(objects, bad, p))
+
+    @staticmethod
+    def _why(objects, bad, p):
+        """ตอนนี้วัดได้เท่าไร และทำไมจึงไม่ผ่าน"""
+        text = [f"วัดได้ {len(objects)} ชิ้น"]
+        if p["measure"] != "none" and objects:
+            sizes = [o[p["measure"]] for o in objects]
+            text[0] += f" ขนาด {min(sizes):g} ถึง {max(sizes):g}"
+        if p["count_min"] > p["count_max"]:
+            text.append("จำนวนน้อยสุดมากกว่ามากสุด จึงเป็น NG เสมอ")
+        elif not p["count_min"] <= len(objects) <= p["count_max"]:
+            text.append(f"NG: จำนวนต้องอยู่ระหว่าง {p['count_min']} ถึง {p['count_max']}")
+        if p["measure"] != "none" and p["low"] > p["high"]:
+            text.append("ขนาดเล็กสุดมากกว่าใหญ่สุด จึงไม่มีชิ้นใดผ่าน")
+        elif bad:
+            text.append(f"NG: ขนาดอยู่นอกช่วง {len(bad)} ชิ้น (กรอบแดงในภาพขวา)")
+        return "\n".join(text)
+
+    def action(self, output, p):
+        objects = output.objects
+        if not objects:
+            return None
+        values = {"count_min": len(objects), "count_max": len(objects)}
+        if p["measure"] != "none":
+            sizes = [o[p["measure"]] for o in objects]
+            values["low"] = math.floor(min(sizes) * 9.5) / 10  # เผื่อข้างละ 5%
+            values["high"] = math.ceil(max(sizes) * 10.5) / 10
+        return values
 
     def code(self, v, p):
         n, objs, out = v.n, v.objects, v.out
