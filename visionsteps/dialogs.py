@@ -68,6 +68,8 @@ class ShortcutWindow(QDialog):
             for column, value in enumerate((s.label + (f"\n{s.help}" if s.help else ""), s.text(), s.where)):
                 self.table.setItem(row, column, QTableWidgetItem(value))
         self.table.resizeRowsToContents()
+        for row in range(self.table.rowCount()):
+            self.table.setRowHeight(row, self.table.rowHeight(row) + 6)
         self.table.setVisible(bool(found))
         self.empty.setVisible(not found)
 

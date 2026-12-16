@@ -3,7 +3,7 @@
 import json
 
 import pytest
-from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
+from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, Qt, QUrl
 from PySide6.QtGui import QDragEnterEvent, QDropEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
@@ -124,3 +124,22 @@ def test_smallest_window_fits_a_small_screen(app, win):  # noqa: F811
         app.processEvents()
         size = win.minimumSizeHint()
         assert size.width() <= 1280 and size.height() <= 640, (view, size)
+
+
+def test_disabled_step_shows_the_image_passing_through(app, win):  # noqa: F811
+    for name in ("grayscale", "threshold", "blur"):
+        win.add_step(name)
+    win.steps.setCurrentRow(1)
+    win.toggle_steps()
+    gray = win.pipe.steps[0].id
+    wait(app, lambda: gray in win.results and win.pipe.steps[1].id not in win.results)
+    assert win.before.image is win.after.image is win.results[gray].output.image
+    assert "ปิดอยู่" in win.message.text() and win.before.tool == ""
+
+
+def test_pixel_readout_clears_when_the_mouse_leaves(app, win):  # noqa: F811
+    wait(app, lambda: win.before.image is not None)
+    win.before.hovered.emit(5, 5)
+    assert win.pixel.text()
+    QApplication.sendEvent(win.before, QEvent(QEvent.Type.Leave))
+    assert win.pixel.text() == ""

@@ -538,6 +538,7 @@ def test_thai_zoom_keys_from_every_place(app, win):  # noqa: F811
         if place is win.code:
             win.tabs.setCurrentWidget(win.code)
         if place is win.table:
+            win._saved = win._snapshot()
             win.load_example()
             wait(app, lambda: win.table.rowCount() == 8)
             win.tabs.setCurrentIndex(0)

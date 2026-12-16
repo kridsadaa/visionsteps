@@ -156,6 +156,7 @@ class MainWindow(QMainWindow):
         for view, title in ((self.before, self.before_title), (self.after, self.after_title)):
             title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)  # ข้อความยาวไม่ดันช่องภาพ
             view.hovered.connect(lambda x, y, v=view: self._hover(v, x, y))
+            view.left.connect(lambda: self.pixel.clear())
             holder = QWidget()
             column = QVBoxLayout(holder)
             column.setContentsMargins(0, 0, 0, 0)
@@ -334,7 +335,8 @@ class MainWindow(QMainWindow):
     def keyPressEvent(self, event):
         """ปุ่มที่ไม่มีส่วนใดรับ: ปุ่มที่ผังแป้นไทยเปลี่ยนเป็นตัวอักษร"""
         name = shortcuts.WINDOWS_KEYS.get(event.nativeVirtualKey())
-        if name and event.modifiers() & ~Qt.KeyboardModifier.ShiftModifier == Qt.KeyboardModifier.ControlModifier:
+        held = event.modifiers()
+        if name and held & Qt.KeyboardModifier.ControlModifier and not held & Qt.KeyboardModifier.AltModifier:
             return self.actions_by_id[name].trigger()
         super().keyPressEvent(event)
 
@@ -772,6 +774,7 @@ class MainWindow(QMainWindow):
         elif step is None:
             after = self.source
         elif not step.enabled:
+            before = after = self._passed_image(step)
             note = "ขั้นนี้ปิดอยู่ ภาพผ่านไปโดยไม่เปลี่ยน ติ๊กถูกที่ขั้นนี้หรือกด Space เพื่อเปิดใช้"
         for r in self.results.values():
             if r.output and r.output.objects is not None:
@@ -797,6 +800,14 @@ class MainWindow(QMainWindow):
         for r, obj in enumerate(shown):
             for c, (key, _) in enumerate(COLUMNS):
                 self.table.setItem(r, c, QTableWidgetItem(f"{obj[key]:g}"))
+
+    def _passed_image(self, step):
+        """ภาพที่ผ่านขั้นที่ปิดไว้ไปให้ขั้นถัดไป"""
+        ref = self.pipe._image_ref(self.index, step.inputs.get("image", "prev"))
+        if ref == SOURCE:
+            return self.source
+        result = self.results.get(ref)
+        return result.output.image if result and result.output else None
 
     def _hover(self, view, x, y):
         value = view.image[y, x]

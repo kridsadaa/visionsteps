@@ -618,7 +618,8 @@ class View(QGraphicsView):
         self.viewport().setCursor(Qt.CursorShape.ArrowCursor)
 
     def keyPressEvent(self, event):
-        plain = not event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+        held = Qt.KeyboardModifier
+        plain = not event.modifiers() & (held.ControlModifier | held.ShiftModifier | held.AltModifier)
         if event.key() == Qt.Key.Key_Escape and self._busy():
             self.abort()
         elif event.key() in ARROWS and plain:

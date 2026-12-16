@@ -44,6 +44,7 @@ class ImageView(QGraphicsView):
     """
 
     hovered = Signal(int, int)
+    left = Signal()  # เมาส์ออกจากภาพ
     clicked = Signal(int, int)
     frame_changed = Signal(object, bool)  # กรอบใหม่, True = ขยับด้วยแป้นพิมพ์
     area_selected = Signal(object)
@@ -218,6 +219,7 @@ class ImageView(QGraphicsView):
         super().enterEvent(event)
 
     def leaveEvent(self, event):
+        self.left.emit()
         owner, self._borrowed = self._borrowed, None
         if owner is not None and isValid(owner) and self.hasFocus():
             owner.setFocus(Qt.FocusReason.OtherFocusReason)
