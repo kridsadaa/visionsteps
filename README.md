@@ -44,6 +44,10 @@ python -m venv .venv
 
 วิธีเพิ่ม block และออกรุ่นใหม่อยู่ใน [CONTRIBUTING.md](CONTRIBUTING.md)
 
+## ที่มาและคำขอบคุณ
+
+แนวคิดเริ่มต้นได้แรงบันดาลใจจาก [FrameLab by IRiSH](https://github.com/kandismixer-lang/MachineVision) เครื่องมือสอนประมวลผลภาพที่มีความสามารถมากกว่า VisionSteps เป็นโปรเจกต์แยกที่เขียนโค้ดขึ้นใหม่ และไม่มีส่วนเกี่ยวข้องอย่างเป็นทางการกับ FrameLab
+
 ## สัญญาอนุญาต
 
 [MIT](LICENSE) ซอฟต์แวร์อื่นที่แพ็กมาด้วยดูที่ [THIRD_PARTY.md](THIRD_PARTY.md)
