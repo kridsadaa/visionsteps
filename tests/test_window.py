@@ -35,7 +35,9 @@ def win(app, monkeypatch):
     monkeypatch.setattr(QMessageBox, "warning", lambda *a: errors.append(a[-1]))
     w = MainWindow()
     w.errors = errors
+    w.resize(1360, 820)  # จอจำลองเล็กกว่านี้
     w.show()
+    wait(app, w.isActiveWindow)
     yield w
     w._saved = w._snapshot()
     w.close()

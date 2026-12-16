@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QImage, QKeySequence, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
     QApplication,
@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPlainTextEdit,
 )
+from shiboken6 import isValid
 
 GRAB = 8  # ระยะจับขอบและจุดปรับ (px บนจอ ไม่ขึ้นกับการซูม)
 HANDLE = 9  # ขนาดจุดปรับที่วาด (px บนจอ)
@@ -43,6 +44,7 @@ class ImageView(QGraphicsView):
     """
 
     hovered = Signal(int, int)
+    left = Signal()  # เมาส์ออกจากภาพ
     clicked = Signal(int, int)
     frame_changed = Signal(object, bool)  # กรอบใหม่, True = ขยับด้วยแป้นพิมพ์
     area_selected = Signal(object)
@@ -60,6 +62,8 @@ class ImageView(QGraphicsView):
         self._drag = None  # {"mode", "at": จุดกดบนจอ, "start": จุดกดบนภาพ, "rect": กรอบเดิม, "now": กรอบที่กำลังลาก}
         self._pan = None
         self._space = False
+        self._borrowed = None  # ส่วนที่ถือโฟกัสก่อนเมาส์ชี้ภาพ คืนให้เมื่อเมาส์ออกไปโดยไม่ได้คลิก
+        self.setAcceptDrops(False)  # หน้าต่างหลักเป็นคนรับไฟล์ที่ลากมาวาง
         self.setBackgroundBrush(QColor("#2b3036"))
         self.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
@@ -187,17 +191,39 @@ class ImageView(QGraphicsView):
     def wheelEvent(self, event):
         if self.image is None or not event.angleDelta().y():
             return
-        factor = 1.25 if event.angleDelta().y() > 0 else 0.8
-        if 0.02 < self.transform().m11() * factor < 60:
+        self._zoom(1.25 if event.angleDelta().y() > 0 else 0.8)
+
+    def _zoom(self, factor):
+        if self.image is not None and 0.02 < self.transform().m11() * factor < 60:
             self._fit = False
             self.scale(factor, factor)
+
+    def zoom_by(self, factor):
+        """สั่งจากแป้นพิมพ์ ซูมที่กลางช่อง"""
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
+        self._zoom(factor)
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
+
+    def zoom_full(self):
+        self.zoom_by(1 / self.devicePixelRatioF() / self.transform().m11())
+
+    def show_all(self):
+        self.fit()
 
     def enterEvent(self, event):
         # ให้ Space และลูกศรใช้ได้ทันทีที่ชี้ภาพ แต่ไม่แย่งช่องที่กำลังพิมพ์
         typing = isinstance(QApplication.focusWidget(), (QAbstractSpinBox, QLineEdit, QPlainTextEdit, QComboBox))
-        if self.tool and not typing:
+        if self.tool and not typing and not self.hasFocus():
+            self._borrowed = QApplication.focusWidget()
             self.setFocus(Qt.FocusReason.MouseFocusReason)
         super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self.left.emit()
+        owner, self._borrowed = self._borrowed, None
+        if owner is not None and isValid(owner) and self.hasFocus():
+            owner.setFocus(Qt.FocusReason.OtherFocusReason)
+        super().leaveEvent(event)
 
     def mouseDoubleClickEvent(self, event):
         left = event.button() == Qt.MouseButton.LeftButton
@@ -208,6 +234,7 @@ class ImageView(QGraphicsView):
 
     def mousePressEvent(self, event):
         left = event.button() == Qt.MouseButton.LeftButton
+        self._borrowed = None
         if self._drag:
             return
         if event.button() == Qt.MouseButton.MiddleButton or (left and self._space):
@@ -285,10 +312,18 @@ class ImageView(QGraphicsView):
             return self._drag is not None
         if key == Qt.Key.Key_Space:
             return True
+        if event.matches(QKeySequence.StandardKey.Copy):
+            return True
         plain = not event.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier)
         return key in ARROWS and plain and self.tool == "frame" and self.frame_rect is not None and self.image is not None
 
     def keyPressEvent(self, event):
+        if event.matches(QKeySequence.StandardKey.Copy):
+            if self.image is not None:
+                QApplication.clipboard().setPixmap(self._item.pixmap())
+            return
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            return event.ignore()  # QGraphicsView รับปุ่มไว้เฉยๆ หน้าต่างหลักจะไม่ได้ปุ่มนี้
         if not self._uses(event):
             return super().keyPressEvent(event)
         event.accept()

@@ -270,6 +270,35 @@ class Pipeline:
         self._thaw(frozen | {(step.id, first), (step_id, key)})
         return step
 
+    # ---------- คัดลอกและวาง ----------
+    def pick(self, ids) -> Pipeline:
+        """งานย่อยที่มีเฉพาะขั้นที่เลือก ขั้นที่ไม่ได้เลือกถูกข้ามเหมือนถูกลบ"""
+        part = Pipeline.from_dict(self.to_dict())
+        for step_id in [s.id for s in part.steps if s.id not in ids]:
+            part.remove(part._index(step_id))
+        part.source_pos = None
+        for step in part.steps:
+            step.pos = None
+        return part
+
+    def paste(self, part: Pipeline, at: int) -> list[int]:
+        """แทรกขั้นทั้งหมดของ part ที่ลำดับ at ต้นสายต่อจากขั้นก่อนหน้า และขั้นถัดไปต่อจากขั้นสุดท้ายที่วาง คืน id ใหม่"""
+        part = Pipeline.from_dict(part.to_dict())
+        part._freeze()
+        before = self.steps[at - 1].id if at else SOURCE
+        first = max((s.id for s in self.steps), default=0) + 1
+        ids = {SOURCE: before, **{s.id: first + i for i, s in enumerate(part.steps)}}
+        if at < len(self.steps):
+            self._follow_order(at, SOURCE)
+        for i, step in enumerate(part.steps):
+            step.id, step.pos = ids[step.id], None
+            drawn = {p.key for p in step.block.ports if p.default == "auto"}
+            # "วาดผลบนภาพต้นฉบับ" ยังหมายถึงภาพต้นฉบับ ไม่ใช่ขั้นก่อนหน้า
+            step.inputs = {k: ref if k in drawn and ref == SOURCE else ids.get(ref, ref) for k, ref in step.inputs.items()}
+            self.steps.insert(at + i, step)
+        self._thaw({(s.id, k) for s in part.steps for k, ref in s.inputs.items() if ref not in ("auto", "prev", SOURCE) or k == "image"})
+        return [s.id for s in part.steps]
+
     def final_refusal(self, step_id: int) -> str:
         if any(step_id in self._parents(i) for i in range(len(self.steps))):
             return "ขั้นนี้มีขั้นอื่นใช้ต่ออยู่ ผลของงานต้องเป็นปลายสาย"
