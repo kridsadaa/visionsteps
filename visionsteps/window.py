@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
@@ -40,7 +41,8 @@ from .blocks.base import StepError
 from .engine import Pipeline
 from .export import to_python
 from .imagefile import PATTERN, read_image, write_png
-from .widgets import ImageView, ParamPanel
+from .imageview import ImageView
+from .widgets import ParamPanel
 from .worker import Worker
 
 JOB_FILTER = "งาน VisionSteps (*.vsteps)"
@@ -96,9 +98,13 @@ class MainWindow(QMainWindow):
 
         self.before, self.after = ImageView(), ImageView()
         self.before.clicked.connect(self._picked)
+        self.before.area_selected.connect(self._picked_area)
+        self.before.frame_changed.connect(self._framed)
+        self._tool_step = None  # id ของขั้นที่ภาพช่องซ้ายเป็นภาพเข้า
         self.before_title, self.after_title = QLabel("ก่อนขั้นนี้"), QLabel("หลังขั้นนี้")
         images = QSplitter(Qt.Orientation.Horizontal)
         for view, title in ((self.before, self.before_title), (self.after, self.after_title)):
+            title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)  # ข้อความยาวไม่ดันช่องภาพ
             view.hovered.connect(lambda x, y, v=view: self._hover(v, x, y))
             holder = QWidget()
             column = QVBoxLayout(holder)
@@ -141,6 +147,8 @@ class MainWindow(QMainWindow):
 
         self.panel = ParamPanel()
         self.panel.param_changed.connect(self._param)
+        self.panel.frame_changed.connect(lambda frame: self._framed(frame, True))
+        self.panel.action_clicked.connect(self._auto_values)
         self.panel.input_changed.connect(self._input)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -259,13 +267,24 @@ class MainWindow(QMainWindow):
             self._changed()
 
     def _param(self, key, value):
+        merge = f"{self.pipe.steps[self.index].id}.{key}"
+        if self.panel.gesture:  # ลากครั้งเดียวกันนับเป็นการแก้ครั้งเดียว แม้หยุดค้างนาน
+            merge += f"#{self.panel.gesture}"
+            if self._last_edit[0] == merge:
+                self._last_edit = (merge, time.monotonic())
+        self._set_params({key: value}, merge)
+
+    def _set_params(self, values, merge=""):
         step = self.pipe.steps[self.index]
-        if step.params[key] == value:
+        new = step.block.clean({**step.params, **values})
+        if new == step.params:
             return
-        self._checkpoint(f"{step.id}.{key}")
-        step.params[key] = value
-        if any(q.show_if and q.show_if[0] == key for q in step.block.params):
+        self._checkpoint(merge)
+        changed = {k for k in new if new[k] != step.params[k]}
+        step.params = new
+        if any(q.show_if and q.show_if[0] in changed for q in step.block.params):
             self.panel.show_step(self.pipe, self.index)
+        self._show_tool()
         self._changed()
 
     def _input(self, key, value):
@@ -274,15 +293,50 @@ class MainWindow(QMainWindow):
         self._changed()
 
     def _picked(self, x, y):
-        if self.index is None:
-            return
-        step = self.pipe.steps[self.index]
-        values = step.block.pick(self.before.image, x, y, step.params)
+        if step := self._tool_target():
+            self._use_pick(step, step.block.pick(self.before.image, x, y, step.params))
+
+    def _picked_area(self, area):
+        if step := self._tool_target():
+            self._use_pick(step, step.block.pick_area(self.before.image, area, step.params))
+
+    def _use_pick(self, step, values):
         if values:
-            self._checkpoint()
-            step.params = step.block.clean({**step.params, **values})
-            self.panel.show_step(self.pipe, self.index)
-            self._changed()
+            self._set_params(values)
+        elif step.block.tool == "area":
+            self.statusBar().showMessage(f"ตรงนี้เลือกไม่ได้ {step.block.tool_hint}", 4000)
+
+    def _framed(self, frame, small_step):
+        """กรอบใหม่จากการลาก (แก้ 1 ครั้ง) หรือจากแป้นพิมพ์ (กดรัวนับเป็นครั้งเดียว)"""
+        step = self._tool_target()
+        if step and frame != step.block.frame(self._before_size(), step.params):
+            self._set_params(step.block.set_frame(self._before_size(), frame), f"{step.id}.frame" if small_step else "")
+
+    def _auto_values(self):
+        step = self._tool_target()
+        result = self.results.get(step.id) if step else None
+        if result and result.output and (values := step.block.action(result.output, step.params)):
+            self._set_params(values)
+
+    def _before_size(self):
+        h, w = self.before.image.shape[:2]
+        return w, h
+
+    def _tool_target(self):
+        """ขั้นที่เลือก ถ้าภาพในช่องซ้ายเป็นภาพเข้าของขั้นนี้จริง ไม่ใช่ภาพค้างจากขั้นอื่น"""
+        step = None if self.index is None else self.pipe.steps[self.index]
+        return step if step and step.id == self._tool_step and self.before.image is not None else None
+
+    def _show_tool(self):
+        """ให้เครื่องมือบนภาพและแผงปรับค่าตรงกับค่าปัจจุบันของขั้นที่เลือก"""
+        step = self._tool_target()
+        tool, size = step.block.tool if step else "", self._before_size() if step else None
+        self.before.set_tool(tool, step.block.frame(size, step.params) if tool == "frame" else None)
+        self.before_title.setText("ก่อนขั้นนี้" + (f"  |  {step.block.tool_hint}" if tool else ""))
+        self.before_title.setToolTip(step.block.tool_help if tool else "")
+        result = self.results.get(step.id) if step else None
+        selected = None if self.index is None else self.pipe.steps[self.index]
+        self.panel.show_live(selected, result.output if result else None, size)
 
     def refresh(self, row=0):
         """สร้างรายการขั้นตอนใหม่หลังเพิ่ม ลบ ย้าย หรือเปิดงาน"""
@@ -359,6 +413,8 @@ class MainWindow(QMainWindow):
                 verdict = r.output.result
         self.before.set_image(before)
         self.after.set_image(after)
+        self._tool_step = step.id if result and result.input_image is not None else None
+        self._show_tool()
         self.message.setText(note)
         self.message.setVisible(bool(note))
         self.verdict.setText(f"{verdict or '-'}\n{len(objects)} ชิ้น")

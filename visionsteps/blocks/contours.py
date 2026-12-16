@@ -9,6 +9,9 @@ class Contours(Block):
     help = "หาขอบนอกของส่วนสีขาวทุกชิ้น แล้ววัดขนาดเป็นพิกเซล"
     order = 70
     makes_objects = True
+    tool = "area"
+    tool_hint = "คลิกชิ้นงานที่ต้องการนับ"
+    tool_help = "คลิกชิ้นงาน 1 ชิ้น หรือลากคลุมหลายชิ้นบนภาพซ้าย แล้วนับเฉพาะชิ้นที่พื้นที่ใกล้เคียง (±20%)"
     ports = (Port("image", "ภาพขาวดำ"), Port("draw_on", "วาดผลบนภาพ", default="auto"))
     params = (
         Number("min_area", "พื้นที่เล็กสุดที่นับ (px²)", 200, 0, 1000000, 50, help="ใช้ตัดจุดรบกวนเล็กๆ ออก"),
@@ -25,10 +28,14 @@ class Contours(Block):
         found, _ = cv2.findContours(to_gray(inputs["image"]), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         base = inputs["draw_on"]
         image = cv2.cvtColor(base, cv2.COLOR_GRAY2BGR) if base.ndim == 2 else base.copy()
-        objects = []
+        objects, small, large = [], 0, 0
         for c in found:
             area = cv2.contourArea(c)
-            if area < p["min_area"] or (p["max_area"] and area > p["max_area"]):
+            if area < p["min_area"]:
+                small += 1
+                continue
+            if p["max_area"] and area > p["max_area"]:
+                large += 1
                 continue
             x, y, w, h = cv2.boundingRect(c)
             diameter = 2 * cv2.minEnclosingCircle(c)[1]
@@ -37,7 +44,34 @@ class Contours(Block):
         objects.sort(key=lambda o: (o["y"], o["x"]))
         for i, o in enumerate(objects, 1):
             cv2.putText(image, str(i), (o["x"], max(14, o["y"] - 4)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 0, 0), 2)
-        return Output(image, objects)
+        note = f"นับได้ {len(objects)} ชิ้น"
+        if small or large:
+            note += f"\nไม่นับเพราะเล็กไป {small} ชิ้น ใหญ่ไป {large} ชิ้น"
+        if not found:
+            note = "ไม่มีส่วนสีขาวในภาพเข้า ปรับขั้นแยกวัตถุก่อน"
+        elif p["max_area"] and p["min_area"] > p["max_area"]:
+            note = "พื้นที่เล็กสุดมากกว่าใหญ่สุด จึงไม่มีชิ้นใดถูกนับ"
+        return Output(image, objects, note=note)
+
+    def pick(self, image, x, y, p):
+        found, _ = cv2.findContours(to_gray(image), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        return self._limits([cv2.contourArea(c) for c in found if cv2.pointPolygonTest(c, (x, y), False) >= 0])
+
+    def pick_area(self, image, area, p):
+        left, top, width, height = area
+        found, _ = cv2.findContours(to_gray(image), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        areas = []
+        for c in found:
+            x, y, w, h = cv2.boundingRect(c)
+            if left <= x + w / 2 <= left + width and top <= y + h / 2 <= top + height:
+                areas.append(cv2.contourArea(c))
+        return self._limits([a for a in areas if a >= max(areas) * 0.05])  # ไม่เอาจุดรบกวนที่ติดมาในกรอบ
+
+    @staticmethod
+    def _limits(areas):
+        if not areas or not max(areas):
+            return None
+        return {"min_area": int(min(areas) * 0.8), "max_area": int(max(areas) * 1.2) + 1}
 
     def code(self, v, p):
         n, base, out = v.n, v.inputs["draw_on"], v.out
