@@ -18,6 +18,8 @@ QListWidget::item:selected { background: #d5e6f7; color: #10243a; }
 QPushButton { padding: 6px 10px; }
 #primary { background: #1463a5; color: white; font-weight: 600; border: 0; border-radius: 4px; padding: 8px; }
 #primary:hover { background: #0f5189; }
+QGraphicsView { border: 2px solid #b8c0c8; }
+QGraphicsView:focus { border-color: #1463a5; }
 #hint { color: #55606b; }
 #tool { background: #e3eefa; color: #10243a; padding: 6px; border-radius: 4px; }
 #note { background: #eef1f3; color: #26303a; padding: 6px; border-radius: 4px; }

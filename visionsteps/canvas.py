@@ -32,6 +32,7 @@ from shiboken6 import isValid
 from .blocks import BLOCKS
 from .blocks.base import COLOR, GRAY
 from .engine import SOURCE, Pipeline
+from .shortcuts import tip
 from .widgets import to_pixmap
 
 GRID, GAP, COLUMN = 20, 40, 260
@@ -42,6 +43,7 @@ MIN_ZOOM, READABLE, MAX_ZOOM = 0.25, 0.7, 2.5
 
 INK, MUTED, LINE, PAPER = QColor("#1d2a36"), QColor("#55606b"), QColor("#9aa5b0"), QColor("#ffffff")
 BLUE, PURPLE, RED, AMBER = QColor("#1463a5"), QColor("#7a3d9a"), QColor("#b3261e"), QColor("#7a5800")
+ARROWS = {Qt.Key.Key_Left: (-1, 0), Qt.Key.Key_Right: (1, 0), Qt.Key.Key_Up: (0, -1), Qt.Key.Key_Down: (0, 1)}
 KIND_NAMES = {COLOR: "ภาพสี", GRAY: "ภาพระดับเทา"}
 
 
@@ -430,6 +432,7 @@ class View(QGraphicsView):
         self.setRubberBandSelectionMode(Qt.ItemSelectionMode.IntersectsItemShape)
         self.setMouseTracking(True)
         self.setMinimumSize(240, 200)
+        self.setAcceptDrops(False)  # หน้าต่างหลักเป็นคนรับไฟล์ที่ลากมาวาง
         self.auto_fit, self.whole = True, False
         self._pan = self._wire = self._before = None
         self.horizontalScrollBar().valueChanged.connect(canvas.schedule)
@@ -470,11 +473,24 @@ class View(QGraphicsView):
         turn = event.angleDelta().y()
         if not turn:
             return
-        now = self.transform().m11()
-        factor = min(max(now * 1.2 ** (turn / 120), MIN_ZOOM), MAX_ZOOM) / now
+        self.zoom_to(self.transform().m11() * 1.2 ** (turn / 120))
+
+    def zoom_to(self, zoom):
+        factor = min(max(zoom, MIN_ZOOM), MAX_ZOOM) / self.transform().m11()
         self.auto_fit = False
         self.scale(factor, factor)
         self.canvas.schedule()
+
+    def zoom_by(self, factor):
+        self._from_center(self.transform().m11() * factor)
+
+    def zoom_full(self):
+        self._from_center(1.0)
+
+    def _from_center(self, zoom):
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)  # สั่งจากแป้นพิมพ์ ไม่เกี่ยวกับตำแหน่งเมาส์
+        self.zoom_to(zoom)
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
 
     def drawBackground(self, painter, rect):
         painter.fillRect(rect, QColor("#f5f6f7"))
@@ -602,18 +618,35 @@ class View(QGraphicsView):
         self.viewport().setCursor(Qt.CursorShape.ArrowCursor)
 
     def keyPressEvent(self, event):
-        if event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
-            self.canvas.delete()
-        elif event.key() == Qt.Key.Key_Escape and self._wire:
-            self.cancel()
-        elif event.key() == Qt.Key.Key_A and event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-            for n in self.canvas.scene.nodes.values():
-                n.setSelected(n.block is not None)
+        plain = not event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+        if event.key() == Qt.Key.Key_Escape and self._busy():
+            self.abort()
+        elif event.key() in ARROWS and plain:
+            if not self._busy():
+                self.canvas.walk(*ARROWS[event.key()])
+        elif event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            event.ignore()  # QGraphicsView รับปุ่มไว้เฉยๆ หน้าต่างหลักจะไม่ได้ปุ่มนี้
         else:
             super().keyPressEvent(event)
 
+    def abort(self):
+        """Esc ระหว่างลาก: ขั้นที่ย้ายกลับที่เดิม"""
+        before = self._before or {}
+        if before:
+            grabbed = self.canvas.scene.mouseGrabberItem()
+            if grabbed:
+                grabbed.ungrabMouse()
+            for sid, p in before.items():
+                if sid in self.canvas.scene.nodes:
+                    self.canvas.scene.nodes[sid].setPos(p)
+        self.cancel()
+
     def contextMenuEvent(self, event):
-        if not self._busy():
+        if event.reason() == event.Reason.Keyboard:
+            node = self.canvas.scene.nodes[self.canvas.current]
+            at = node.mapToScene(node.rect().center())
+            self.canvas.menu_at(at).exec(self.viewport().mapToGlobal(self.mapFromScene(at)))
+        elif not self._busy():
             self.canvas.menu_at(self.mapToScene(event.pos())).exec(event.globalPos())
 
 
@@ -694,6 +727,7 @@ class Canvas(QWidget):
         super().__init__()
         self.pipe = Pipeline()
         self.current = SOURCE
+        self.step_actions = []  # คำสั่งของขั้นจากหน้าต่างหลัก แสดงในเมนูคลิกขวา
         self._results, self._image = {}, None
         self._bounds = None
         self._quiet = False
@@ -720,10 +754,10 @@ class Canvas(QWidget):
         self._thumb_timer = QTimer(self, singleShot=True, interval=THUMB_EVERY_MS)
         self._thumb_timer.timeout.connect(self._update_nodes)
 
-        self.arrange_button, self.fit_button, self.delete_button = QPushButton("จัดเรียง"), QPushButton("พอดีจอ"), QPushButton("ลบ")
+        self.arrange_button, self.fit_button, self.delete_button = QPushButton("จัดเรียง"), QPushButton("พอดีช่อง"), QPushButton("ลบ")
         self.arrange_button.setToolTip("เรียงขั้นตอนจากบนลงล่างให้อัตโนมัติ")
-        self.fit_button.setToolTip("แสดงทั้งผัง หมุนล้อเมาส์เพื่อซูม ลากที่ว่างเพื่อเลื่อน")
-        self.delete_button.setToolTip("ลบขั้นที่เลือก (Delete)  กด Shift แล้วลากเพื่อเลือกหลายขั้น")
+        self.fit_button.setToolTip(tip("zoom_fit", "แสดงทั้งผัง\nหมุนล้อเมาส์เพื่อซูม ลากที่ว่างเพื่อเลื่อน"))
+        self.delete_button.setToolTip(tip("delete_step", "ลบขั้นที่เลือก\nกด Shift แล้วลากเพื่อเลือกหลายขั้น"))
         self.arrange_button.clicked.connect(self.arrange)
         self.fit_button.clicked.connect(self.view.show_all)
         self.delete_button.clicked.connect(self.delete)
@@ -743,6 +777,7 @@ class Canvas(QWidget):
         """วาดผังให้ตรงกับงาน"""
         self.view.cancel()
         self._clear_drag()
+        kept = [sid for sid, n in self.scene.nodes.items() if n.isSelected() and n.block] if current == self.current else []
         self.pipe = pipe
         scene, self._quiet, self.scene.quiet = self.scene, True, True
         steps = {s.id: s for s in pipe.steps}
@@ -760,7 +795,7 @@ class Canvas(QWidget):
             scene.nodes[sid].setPos(x, y)
         final = next((s.id for s in reversed(pipe.steps) if s.enabled), SOURCE)
         for sid, node in scene.nodes.items():
-            node.final = sid == final
+            node.final = sid == final and bool(pipe.steps)
         for i, step in enumerate(pipe.steps):
             node = scene.nodes[step.id]
             node.number, node.enabled = i + 1, step.enabled
@@ -773,6 +808,8 @@ class Canvas(QWidget):
         self.hint.setVisible(not pipe.steps)
         self._quiet = scene.quiet = False
         self.select(current)
+        if len(kept) > 1 and current in kept:
+            self.select_many(kept)
         bounds = QRectF()
         for node in scene.nodes.values():
             bounds = bounds.united(node.mapRectToScene(node.rect()))
@@ -804,6 +841,29 @@ class Canvas(QWidget):
         self._show_auto_wire()
         self.delete_button.setEnabled(self.current != SOURCE)
 
+    def select_many(self, ids) -> None:
+        """เลือกหลายขั้นโดยไม่เปลี่ยนขั้นที่แผงปรับค่าแสดงอยู่"""
+        self._quiet = True
+        for sid, node in self.scene.nodes.items():
+            node.setSelected(sid in ids)
+        self._quiet = False
+        self.delete_button.setEnabled(bool(self.chosen()))
+
+    def walk(self, dx, dy) -> None:
+        """เลือกขั้นข้างเคียงตามทิศของลูกศร"""
+        here = self.scene.nodes[self.current].sceneBoundingRect().center()
+        best = None
+        for sid, node in self.scene.nodes.items():
+            d = node.sceneBoundingRect().center() - here
+            ahead, aside = d.x() * dx + d.y() * dy, abs(d.x() * dy) + abs(d.y() * dx)
+            if ahead > GRID / 2 and aside <= ahead * 2 and (best is None or ahead + 2 * aside < best[0]):
+                best = ahead + 2 * aside, sid
+        if best:
+            self.select(best[1])
+            node = self.scene.nodes[self.current]
+            self.view.ensureVisible(node.mapRectToScene(node.rect()), 10, 10)
+            self.selected.emit(self.current)
+
     def _show_auto_wire(self):
         """เลือกขั้นที่วาดผลอัตโนมัติ จะเห็นเส้นจุดว่าใช้ภาพจากไหน"""
         for w in [w for w in self.scene.wires if w.auto]:
@@ -821,6 +881,8 @@ class Canvas(QWidget):
         self.schedule()
 
     def schedule(self, *_):
+        if self.hint.isVisible():
+            self.place_note()
         if not self._thumb_timer.isActive():
             self._thumb_timer.start()
 
@@ -877,7 +939,10 @@ class Canvas(QWidget):
 
     def place_note(self):
         area = self.view.viewport().rect()
-        self.hint.setGeometry(0, int(area.height() * 0.55), area.width(), 60)
+        if SOURCE in self.scene.nodes:  # ใต้ภาพต้นฉบับเสมอ ไม่ทับกัน
+            node = self.scene.nodes[SOURCE]
+            bottom = self.view.mapFromScene(node.mapToScene(node.rect().bottomLeft())).y()
+            self.hint.setGeometry(0, bottom + 14, area.width(), 50)
         width = min(area.width() - 16, 340)
         self.note.setFixedWidth(width)
         height = self.note.heightForWidth(width)
@@ -951,6 +1016,7 @@ class Canvas(QWidget):
     # ---------- เพิ่มขั้นตอน ----------
     def add_after(self, block_id: str):
         """ต่อท้ายขั้นที่เลือก เหมือนปุ่มเพิ่มในรายการ"""
+        self.view.setFocus()  # กดปุ่มกับขั้นที่เพิ่งเพิ่มต่อได้ทันที
         current = self.current
 
         def change(pipe):
@@ -1018,6 +1084,7 @@ class Canvas(QWidget):
             make_room(pipe, step)
             return step.id
 
+        self.view.setFocus()
         if not wire_key:
             self.view.auto_fit = False  # ขั้นที่วางต้องอยู่ใต้เมาส์ ไม่ให้ผังขยับหนี
         self.edited.emit(change)
@@ -1037,7 +1104,7 @@ class Canvas(QWidget):
     def delete(self, *_):
         ids = self.chosen()
         if not ids:
-            return self.say("ลบภาพต้นฉบับไม่ได้ เปลี่ยนภาพได้ที่ปุ่ม เปิดภาพ" if self.current == SOURCE else "เลือกขั้นที่จะลบก่อน")
+            return self.say("ภาพต้นฉบับลบไม่ได้ เปลี่ยนภาพได้ที่ปุ่ม เปิดภาพ" if self.current == SOURCE else "เลือกขั้นที่จะลบก่อน")
 
         def change(pipe):
             at = 0
@@ -1098,7 +1165,7 @@ class Canvas(QWidget):
                     if port.default == "auto" and step.inputs[port.key] != "auto":
                         menu.addAction(f"{port.label}: กลับเป็นอัตโนมัติ", lambda k=port.key: self._connect(ids[0], k, "auto"))
             menu.addSeparator()
-            menu.addAction("ลบ" if len(ids) == 1 else f"ลบ {len(ids)} ขั้น", self.delete)
+            menu.addActions(self.step_actions)
             return menu
         if not node:
             add = menu.addMenu("แทรกบนสายนี้" if wire else "เพิ่มขั้นตอนตรงนี้")
@@ -1110,6 +1177,6 @@ class Canvas(QWidget):
                 action.setEnabled(not reason)
                 action.setToolTip(reason or block.help)
             menu.addSeparator()
-        menu.addAction("จัดเรียงอัตโนมัติ", self.arrange)
-        menu.addAction("แสดงทั้งผัง", self.view.show_all)
+        menu.addAction("จัดเรียง", self.arrange)
+        menu.addAction("พอดีช่อง", self.view.show_all)
         return menu

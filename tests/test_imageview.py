@@ -47,6 +47,7 @@ def wait(app, condition, seconds=20):
 def win(app, monkeypatch):
     monkeypatch.setattr(QMessageBox, "warning", lambda *a: None)
     w = MainWindow()
+    w.resize(1360, 820)  # จอจำลองเล็กกว่านี้
     w.show()
     QTest.qWaitForWindowExposed(w)
     yield w

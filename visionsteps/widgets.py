@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import cv2
 import numpy as np
-from PySide6.QtCore import QPointF, QRect, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
+from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QKeySequence, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
@@ -61,6 +62,26 @@ class WrapLabel(QLabel):
         self.setMinimumHeight(self.heightForWidth(self.width()))
 
 
+class _Spin:
+    """ขณะพิมพ์ค้างอยู่ เลิกทำหมายถึงที่พิมพ์ เมื่อใช้ค่าแล้วหมายถึงการแก้งาน"""
+
+    def event(self, event):
+        Key = QKeySequence.StandardKey
+        if event.type() == QEvent.Type.ShortcutOverride and (event.matches(Key.Undo) or event.matches(Key.Redo)):
+            if self.text() == f"{self.prefix()}{self.textFromValue(self.value())}{self.suffix()}":
+                event.ignore()
+                return True
+        return super().event(event)
+
+
+class IntSpin(_Spin, QSpinBox):
+    pass
+
+
+class FloatSpin(_Spin, QDoubleSpinBox):
+    pass
+
+
 class NumberEdit(QWidget):
     changed = Signal(object)
 
@@ -68,7 +89,7 @@ class NumberEdit(QWidget):
         super().__init__()
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
-        self.spin = QSpinBox() if spec.is_int else QDoubleSpinBox()
+        self.spin = IntSpin() if spec.is_int else FloatSpin()
         if not spec.is_int:
             self.spin.setDecimals(1)
         self.spin.setRange(spec.low, spec.high)
@@ -112,7 +133,7 @@ class FrameEdit(QWidget):
         self.image_size = None
         self.spins = []
         for i, label in enumerate(("ซ้าย", "บน", "กว้าง", "สูง")):
-            spin = QSpinBox()
+            spin = IntSpin()
             spin.setKeyboardTracking(False)
             spin.setSuffix(" px")
             spin.setEnabled(False)
@@ -276,7 +297,7 @@ class ParamPanel(QWidget):
 
     def _clear(self):
         self.gesture = 0  # เลขของการลากที่ทำอยู่ 0 = ไม่ได้ลาก ใช้รวมการลากเป็นการแก้ครั้งเดียว
-        self.editors = {}
+        self.editors, self.fields = {}, {}
         self.frame = self.histogram = self.hue = self.note = self.action = None
 
     def _begin(self):
@@ -286,7 +307,26 @@ class ParamPanel(QWidget):
     def _end(self):
         self.gesture = 0
 
+    def _focused(self):
+        """(ชื่อช่อง, ส่วนของช่อง) ที่ถือโฟกัสอยู่ในแผง หรือ None"""
+        widget = QApplication.focusWidget()
+        for key, field in self.fields.items():
+            parts = [field, *field.findChildren(QWidget)]
+            if widget in parts:
+                return key, parts.index(widget)
+        return None
+
     def show_step(self, pipe, index: int | None):
+        """สร้างแผงใหม่ ถ้าโฟกัสอยู่ในแผงและช่องเดิมยังมี โฟกัสอยู่ที่เดิม"""
+        focused = self._focused()
+        self._show_step(pipe, index)
+        if focused and focused[0] in self.fields:
+            field = self.fields[focused[0]]
+            parts = [field, *field.findChildren(QWidget)]
+            if focused[1] < len(parts):
+                parts[focused[1]].setFocus()
+
+    def _show_step(self, pipe, index):
         if self._body is not None:
             self._body.hide()
             self._layout.removeWidget(self._body)
@@ -312,6 +352,7 @@ class ParamPanel(QWidget):
             self.frame = FrameEdit()
             self.frame.changed.connect(self.frame_changed)
             form.addRow(self.frame)
+            self.fields["frame"] = self.frame
         if block.action_label:
             self.action = QPushButton(block.action_label)
             self.action.setEnabled(False)
@@ -346,7 +387,9 @@ class ParamPanel(QWidget):
                 editor.setChecked(value)
                 editor.toggled.connect(lambda v, k=q.key: emit(k, v))
                 form.addRow(editor)
+                self.fields[q.key] = editor
                 continue
+            self.fields[q.key] = editor
             editor.setToolTip(q.help)
             form.addRow(q.label, editor)
         for port in block.ports:
@@ -358,6 +401,7 @@ class ParamPanel(QWidget):
             options += [(s.id, f"{i + 1}. {s.block.name}") for i, s in enumerate(pipe.steps) if s in pipe.choices(index, port)]
             combo = self._combo(options, step.inputs[port.key], lambda v, k=port.key: self.input_changed.emit(k, v))
             form.addRow(port.label, combo)
+            self.fields[f"port.{port.key}"] = combo
 
     def show_live(self, step, output, size):
         """แสดงค่าและผลล่าสุดโดยไม่สร้างแผงใหม่ size = (กว้าง, สูง) ของภาพเข้า หรือ None ถ้ายังไม่มี"""

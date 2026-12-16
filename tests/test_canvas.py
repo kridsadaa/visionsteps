@@ -286,7 +286,7 @@ def test_checkbox_menu_and_final(app, win):  # noqa: F811
     act("ใช้เป็นผลของงาน", b)
     assert [s.id for s in win.pipe.steps] == [a, c, b] and win.canvas.scene.nodes[b].final
     agree(win)
-    act("ลบ", b)
+    act("ลบขั้นตอน", b)
     agree(win)
 
 

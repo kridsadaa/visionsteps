@@ -10,9 +10,12 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from PySide6.QtCore import QProcess, QSettings, Qt
-from PySide6.QtGui import QAction, QActionGroup, QFontDatabase, QKeySequence
+from PySide6.QtCore import QByteArray, QEvent, QMimeData, QPoint, QProcess, QSettings, Qt, QTimer
+from PySide6.QtGui import QAction, QActionGroup, QFontDatabase
 from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QAbstractSpinBox,
+    QApplication,
     QButtonGroup,
     QFileDialog,
     QGroupBox,
@@ -38,22 +41,27 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import __version__, samples
+from . import __version__, samples, shortcuts
 from .blocks import BLOCKS
 from .blocks.base import StepError
 from .camera_panel import CameraPanel
 from .cameras import CameraInfo, CameraMemory
 from .canvas import Canvas, settle
+from .dialogs import AddStepBox, ShortcutWindow
 from .engine import SOURCE, Pipeline
 from .export import to_python
-from .imagefile import PATTERN, read_image, write_png
+from .imagefile import PATTERN, SUFFIXES, read_image, write_png
 from .imageview import ImageView
+from .shortcuts import BY_ID, NODES, STEPS, STEPS_PANEL, WINDOW, tip
 from .widgets import ParamPanel
 from .worker import CameraLister, Worker
 
 JOB_FILTER = "งาน VisionSteps (*.vsteps)"
 COLUMNS = (("x", "x"), ("y", "y"), ("w", "กว้าง"), ("h", "สูง"), ("area", "พื้นที่"), ("diameter", "เส้นผ่านศูนย์กลาง"))
-VIEW_WIDTHS = {"canvas": [480, 590, 290], "list": [270, 780, 310]}
+VIEW_WIDTHS = {"canvas": [470, 600, 290], "list": [280, 780, 300]}
+WINDOW_SIZE = (1360, 820)
+STEPS_MIME = "application/x-visionsteps"
+CLIPBOARD_LIMIT = 2_000_000  # ตัวอักษร ข้อความยาวกว่านี้ไม่ใช่ขั้นตอนที่คัดลอกมา
 
 
 def settings() -> QSettings:
@@ -84,11 +92,14 @@ class MainWindow(QMainWindow):
         self.worker.start()
         self.load_image(samples.washers())
         self.refresh()
-        self.resize(1360, 820)
+        self.setAcceptDrops(True)
+        self._restore_layout()
+        self._steps_view().setFocus()
 
     # ---------- สร้างหน้าจอ ----------
     def _build(self):
         self.steps = QListWidget()
+        self.steps.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.steps.currentRowChanged.connect(self._selected)
         self.steps.itemChanged.connect(self._toggled)
         self.add_button = QPushButton("+ เพิ่มขั้นตอน")
@@ -130,6 +141,7 @@ class MainWindow(QMainWindow):
             self.view_buttons[name] = button
         switch.addStretch(1)
         left = QGroupBox("ขั้นตอน (ทำจากบนลงล่าง)")
+        self.left = left
         box = QVBoxLayout(left)
         box.addLayout(switch)
         box.addWidget(self.views, 1)
@@ -150,6 +162,7 @@ class MainWindow(QMainWindow):
             column.addWidget(title)
             column.addWidget(view, 1)
             images.addWidget(holder)
+        self.images = images
         self.message = QLabel()
         self.message.setWordWrap(True)
         self.message.setObjectName("message")
@@ -162,18 +175,29 @@ class MainWindow(QMainWindow):
         self.table = QTableWidget(0, len(COLUMNS))
         self.table.setHorizontalHeaderLabels([t for _, t in COLUMNS])
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(len(COLUMNS) - 1, QHeaderView.ResizeMode.ResizeToContents)  # หัวยาวที่สุด ห้ามตัด
+        for c in range(len(COLUMNS)):
+            self.table.horizontalHeaderItem(c).setToolTip("หน่วย px²" if COLUMNS[c][0] == "area" else "หน่วย px")
+        self.no_rows = QLabel()
+        self.no_rows.setObjectName("hint")
+        self.no_rows.setWordWrap(True)
+        self.no_rows.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.rows = QStackedWidget()
+        self.rows.addWidget(self.table)
+        self.rows.addWidget(self.no_rows)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         measured = QWidget()
         row = QHBoxLayout(measured)
         row.addWidget(self.verdict)
-        row.addWidget(self.table, 1)
+        row.addWidget(self.rows, 1)
         self.code = QPlainTextEdit(readOnly=True)
         self.code.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
+        self.code.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard)
         self.code.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         self.tabs = QTabWidget()
         self.tabs.addTab(measured, "ผลที่วัดได้")
         self.tabs.addTab(self.code, "โค้ด Python")
-        center = QSplitter(Qt.Orientation.Vertical)
+        self.center = center = QSplitter(Qt.Orientation.Vertical)
         top = QWidget()
         column = QVBoxLayout(top)
         column.setContentsMargins(0, 0, 0, 0)
@@ -190,12 +214,16 @@ class MainWindow(QMainWindow):
         self.panel.input_changed.connect(self._input)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # ข้ามไปที่ช่องปรับค่าเลย
         inner = QWidget()
         column = QVBoxLayout(inner)
+        column.setContentsMargins(0, 0, 6, 0)
         column.addWidget(self.panel)
         column.addStretch(1)
         scroll.setWidget(inner)
         right = QGroupBox("ปรับค่า")
+        self.right = right
         QVBoxLayout(right).addWidget(scroll)
 
         self.split = split = QSplitter()
@@ -207,66 +235,188 @@ class MainWindow(QMainWindow):
         saved = settings().value("steps_view")
         self.show_view(saved if saved in VIEW_WIDTHS else "canvas", remember=False)
         self.setCentralWidget(split)
+        self._zoomed = self.canvas.view
+        QApplication.instance().focusChanged.connect(self._focus_moved)
         self.pixel = QLabel()
         self.timing = QLabel()
         self.statusBar().addWidget(self.pixel, 1)
         self.statusBar().addPermanentWidget(self.timing)
 
-    def _action(self, menu, text, slot, key=None, bar=False):
-        action = QAction(text, self)
-        action.triggered.connect(lambda *_: slot())
-        if key:
-            action.setShortcut(QKeySequence(key))
+    def _action(self, menu, name, slot, bar=False, checkable=False):
+        """name คือ id ในตารางคีย์ลัด หรือข้อความในเมนูของคำสั่งที่ไม่มีคีย์ลัด"""
+        known = BY_ID.get(name)
+        action = QAction(known.label if known else name, self)
+        if checkable:
+            action.setCheckable(True)
+            action.toggled.connect(slot)
+        else:
+            action.triggered.connect(lambda *_: (self._finish_typing(), slot()))
+        if known:
+            action.setObjectName(name)
+            action.setShortcuts(known.sequences())
+            action.setAutoRepeat(known.repeat)
+            action.setToolTip(tip(name))
+            # ปุ่มที่ใช้เฉพาะบางส่วนผูกกับส่วนนั้น ส่วนอื่นจึงยังใช้ปุ่มเดียวกันตามปกติของมัน
+            places = {WINDOW: (), STEPS: (self.left,), STEPS_PANEL: (self.left, self.right), NODES: (self.canvas.view, self.steps)}[known.where]
+            if places:
+                exact = known.where == NODES
+                action.setShortcutContext(Qt.ShortcutContext.WidgetShortcut if exact else Qt.ShortcutContext.WidgetWithChildrenShortcut)
+                for place in places:
+                    place.addAction(action)
+            self.actions_by_id[name] = action
         menu.addAction(action)
         if bar:
             self.bar.addAction(action)
         return action
 
     def _menus(self):
+        self.actions_by_id: dict[str, QAction] = {}
+        self.shortcut_window = self.add_box = None
         self.bar = self.addToolBar("หลัก")
         self.bar.setMovable(False)
-        file = self.menuBar().addMenu("ไฟล์")
-        self._action(file, "เปิดภาพ", self.open_image, "Ctrl+I", bar=True)
-        self.camera = QAction("กล้องสด", self, checkable=True)
-        self.camera.toggled.connect(self._camera)
-        self.camera.setToolTip("กดอีกครั้งเพื่อหยุดที่ภาพล่าสุด")
-        self.bar.addAction(self.camera)
+        self.bar.toggleViewAction().setEnabled(False)  # ซ่อนแล้วผู้เรียนหาทางเปิดกลับไม่เจอ
+        file, edit, view, camera, python, sample, about = (self.menuBar().addMenu(t) for t in ("ไฟล์", "แก้ไข", "มุมมอง", "กล้อง", "Python", "ตัวอย่าง", "ช่วยเหลือ"))
+        self._action(file, "open_image", self.open_image, bar=True)
+        self.camera = self._action(camera, "camera", self._camera, bar=True, checkable=True)
         self._action(file, "บันทึกภาพผล", self.save_image)
         file.addSeparator()
-        self._action(file, "งานใหม่", self.new_job, "Ctrl+N")
-        self._action(file, "เปิดงาน", self.open_job, "Ctrl+O", bar=True)
-        self._action(file, "บันทึกงาน", self.save_job, "Ctrl+S", bar=True)
-        self._action(file, "บันทึกงานเป็นชื่ออื่น", lambda: self.save_job(True), "Ctrl+Shift+S")
+        self._action(file, "new_job", self.new_job)
+        self._action(file, "open_job", self.open_job, bar=True)
+        self._action(file, "save_job", self.save_job, bar=True)
+        self._action(file, "save_job_as", lambda: self.save_job(True))
         file.addSeparator()
         self._action(file, "ออก", self.close)
-        edit = self.menuBar().addMenu("แก้ไข")
-        self.undo_action = self._action(edit, "เลิกทำ", lambda: self._travel(self._undo, self._redo), "Ctrl+Z", bar=True)
-        self.redo_action = self._action(edit, "ทำซ้ำ", lambda: self._travel(self._redo, self._undo), "Ctrl+Y", bar=True)
-        python = self.menuBar().addMenu("Python")
-        self._action(python, "Export .py", self.export, "Ctrl+E", bar=True)
-        self._action(python, "รันไฟล์ .py", self.run_script, "F5", bar=True)
-        self._camera_menu()
-        sample = self.menuBar().addMenu("ตัวอย่าง")
+
+        self.undo_action = self._action(edit, "undo", lambda: self._travel(self._undo, self._redo), bar=True)
+        self.redo_action = self._action(edit, "redo", lambda: self._travel(self._redo, self._undo), bar=True)
+        edit.addSeparator()
+        step_actions = [
+            self._action(edit, name, slot)
+            for name, slot in (("cut", self.cut_steps), ("copy", self.copy_steps), ("paste", self.paste_steps), ("duplicate", self.duplicate_steps))
+        ]
+        self._action(edit, "select_all", self.select_all)
+        edit.addSeparator()
+        self._action(edit, "add_step", self.ask_step)
+        step_actions += [
+            self._action(edit, name, slot)
+            for name, slot in (
+                ("toggle_step", self.toggle_steps), ("step_up", lambda: self.move_step(-1)), ("step_down", lambda: self.move_step(1)), ("delete_step", self.delete_step),
+            )
+        ]
+        self.canvas.step_actions = [a for a in step_actions if a.objectName() != "toggle_step"]  # เมนูของผังมี เปิดใช้/ปิดใช้ อยู่แล้ว
+        self.steps.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.steps.customContextMenuRequested.connect(lambda at: QMenu.exec(step_actions, self.steps.viewport().mapToGlobal(at)))
+        self.up.setToolTip(tip("step_up"))
+        self.down.setToolTip(tip("step_down"))
+        self.delete.setToolTip(tip("delete_step", "ลบขั้นที่เลือก"))
+        self.add_button.setToolTip(tip("add_step", "เลือกขั้นตอนที่จะเพิ่ม หรือพิมพ์ชื่อ"))
+        for button in self.view_buttons.values():
+            button.setToolTip(tip("switch_view"))
+
+        self._action(view, "switch_view", lambda: self.show_view("list" if self.view_name == "canvas" else "canvas"))
+        view.addSeparator()
+        self._action(view, "zoom_in", lambda: self._zoom_target().zoom_by(1.25))
+        self._action(view, "zoom_out", lambda: self._zoom_target().zoom_by(0.8))
+        self._action(view, "zoom_fit", lambda: self._zoom_target().show_all())
+        self._action(view, "zoom_full", lambda: self._zoom_target().zoom_full())
+
+        self._action(python, "export", self.export, bar=True)
+        self._action(python, "run_script", self.run_script, bar=True)
+        self._camera_menu(camera)
         for name, make in samples.SAMPLES:
             self._action(sample, f"ภาพ: {name}", lambda m=make: self.load_image(m()))
         sample.addSeparator()
         self._action(sample, "งานสำเร็จรูป: นับแหวนและตัดสิน OK/NG", self.load_example)
-        self._action(self.menuBar().addMenu("ช่วยเหลือ"), "เกี่ยวกับ VisionSteps", self._about)
+        self._action(about, "shortcuts", self.show_shortcuts)
+        self._action(about, "เกี่ยวกับ VisionSteps", self._about)
+
+    # ---------- โฟกัส มุมมอง และขนาดหน้าต่าง ----------
+    def keyPressEvent(self, event):
+        """ปุ่มที่ไม่มีส่วนใดรับ: ปุ่มที่ผังแป้นไทยเปลี่ยนเป็นตัวอักษร"""
+        name = shortcuts.WINDOWS_KEYS.get(event.nativeVirtualKey())
+        if name and event.modifiers() & ~Qt.KeyboardModifier.ShiftModifier == Qt.KeyboardModifier.ControlModifier:
+            return self.actions_by_id[name].trigger()
+        super().keyPressEvent(event)
+
+    @staticmethod
+    def _finish_typing():
+        """ใช้ค่าที่พิมพ์ค้างในช่องตัวเลขก่อนทำคำสั่ง ไม่อย่างนั้นบันทึกหรือ export จะได้ค่าเก่า"""
+        widget = QApplication.focusWidget()
+        if isinstance(widget, QAbstractSpinBox):
+            widget.interpretText()
+
+    def _steps_view(self):
+        return self.canvas.view if self.view_name == "canvas" else self.steps
+
+    def _focus_moved(self, _old, new):
+        if new in (self.canvas.view, self.before, self.after):
+            self._zoomed = new
+
+    def _zoom_target(self):
+        """ช่องภาพหรือผังที่ใช้ล่าสุด"""
+        return self._zoomed if self._zoomed.isVisible() else self.before
 
     def show_view(self, name, remember=True):
-        """สลับผังกับรายการ แต่ละแบบจำความกว้างที่ผู้ใช้ปรับไว้ระหว่างเปิดโปรแกรม"""
+        """สลับผังกับรายการ แต่ละแบบจำความกว้างที่ผู้ใช้ปรับไว้"""
         if name == self.view_name:
             return
+        ids = self.chosen()
+        had_focus = self.view_name and self.left.isAncestorOf(QApplication.focusWidget() or self)
         if self.view_name:
             self._widths[self.view_name] = self.split.sizes()
         self.view_name = name
-        self.views.setCurrentIndex(list(VIEW_WIDTHS).index(name))
+        shown = list(VIEW_WIDTHS).index(name)
+        for i in range(self.views.count()):  # หน้าที่ซ่อนอยู่ไม่กำหนดความกว้างของกล่องซ้าย
+            policy = QSizePolicy.Policy.Preferred if i == shown else QSizePolicy.Policy.Ignored
+            self.views.widget(i).setSizePolicy(policy, policy)
+        self.views.setCurrentIndex(shown)
         self.view_buttons[name].setChecked(True)
+        self._select_ids(ids)
+        if had_focus:
+            self._steps_view().setFocus()
+        QApplication.sendPostedEvents(self.left, QEvent.Type.LayoutRequest)
         self.split.setSizes(self._widths[name])
         if remember:
             settings().setValue("steps_view", name)
 
-    def _camera_menu(self):
+    def _restore_layout(self):
+        room, saved = self.screen().availableGeometry(), settings()
+        geometry = saved.value("window")
+        if not (isinstance(geometry, QByteArray) and self.restoreGeometry(geometry)):
+            width, height = min(WINDOW_SIZE[0], room.width()), min(WINDOW_SIZE[1], room.height() - 32)  # เผื่อแถบชื่อหน้าต่าง
+            self.resize(width, height)
+            self.move(room.x() + (room.width() - width) // 2, room.y() + (room.height() - height - 32) // 2)
+
+        def sizes(key, count):
+            value = saved.value(key)
+            try:
+                numbers = [int(v) for v in value]
+            except (TypeError, ValueError):
+                return None
+            return numbers if len(numbers) == count and all(0 <= n < 20000 for n in numbers) and sum(numbers) else None
+
+        for name in VIEW_WIDTHS:
+            self._widths[name] = sizes(f"widths_{name}", 3) or self._widths[name]
+        self.split.setSizes(self._widths[self.view_name])
+        for key, splitter in (("images", self.images), ("results", self.center)):
+            if found := sizes(key, 2):
+                splitter.setSizes(found)
+
+    def _save_layout(self):
+        self._widths[self.view_name] = self.split.sizes()
+        saved = settings()
+        saved.setValue("window", self.saveGeometry())
+        for name, widths in self._widths.items():
+            saved.setValue(f"widths_{name}", widths)
+        saved.setValue("images", self.images.sizes())
+        saved.setValue("results", self.center.sizes())
+
+    def show_shortcuts(self):
+        if self.shortcut_window is None:
+            self.shortcut_window = ShortcutWindow(self)
+        self.shortcut_window.open_at_search()
+
+    def _camera_menu(self, menu):
         self.memory = CameraMemory()
         self.camera_info: CameraInfo | None = self.memory.last()
         self.camera_saved = self.memory.settings(self.camera_info) if self.camera_info else {}
@@ -276,7 +426,8 @@ class MainWindow(QMainWindow):
         self.lister.listed.connect(self._cameras_listed)
         self.camera_panel = CameraPanel(self.worker.camera_command, self)
         self.camera_panel.live_wanted.connect(lambda: self.camera.setChecked(True))
-        self.camera_menu = self.menuBar().addMenu("กล้อง")
+        self.camera_menu = menu
+        menu.addSeparator()
         self.camera_menu.aboutToShow.connect(self.lister.refresh)
         self.camera_group = QActionGroup(self)
         self.camera_end = self.camera_menu.addSeparator()
@@ -312,6 +463,112 @@ class MainWindow(QMainWindow):
             self._last_edit = ("", 0.0)
             self.refresh(max(self.steps.currentRow(), 0))
 
+    def chosen(self) -> list[int]:
+        """id ของขั้นที่เลือก เรียงตามลำดับในงาน ว่าง = ภาพต้นฉบับ"""
+        if self.view_name == "canvas":
+            return self.canvas.chosen()
+        rows = {self.steps.row(i) for i in self.steps.selectedItems()} or {self.index}
+        return [s.id for i, s in enumerate(self.pipe.steps) if i in rows]
+
+    def _select_ids(self, ids):
+        """เลือกหลายขั้นในมุมมองที่เปิดอยู่ ขั้นที่แผงปรับค่าแสดงไม่เปลี่ยน"""
+        if len(ids) < 2:
+            return
+        self.steps.blockSignals(True)
+        for i, step in enumerate(self.pipe.steps):
+            self.steps.item(i).setSelected(step.id in ids)
+        self.steps.blockSignals(False)
+        self.canvas.select_many(ids)
+
+    def _say(self, text):
+        self.statusBar().showMessage(text, 6000)
+
+    def select_all(self):
+        if self.pipe.steps:
+            if self.index is None:
+                self.steps.setCurrentRow(0)
+            self._select_ids([s.id for s in self.pipe.steps])
+
+    def toggle_steps(self):
+        ids = self.chosen()
+        if ids and self.index is not None:
+            on = not self.pipe.steps[self.index].enabled
+
+            def change(pipe):
+                for s in pipe.steps:
+                    if s.id in ids:
+                        s.enabled = on
+
+            self._canvas_edit(change)
+            self._select_ids(ids)
+
+    def copy_steps(self) -> bool:
+        ids = self.chosen()
+        if not ids:
+            self._say("เลือกขั้นตอนที่จะคัดลอกก่อน")
+            return False
+        text = json.dumps(self.pipe.pick(ids).to_dict(), ensure_ascii=False)
+        data = QMimeData()
+        data.setData(STEPS_MIME, text.encode("utf-8"))
+        data.setText(text)
+        QApplication.clipboard().setMimeData(data)
+        self._say(f"คัดลอก {len(ids)} ขั้นแล้ว")
+        return True
+
+    def cut_steps(self):
+        if self.copy_steps():
+            self.delete_step()
+
+    def paste_steps(self):
+        data = QApplication.clipboard().mimeData()
+        if data is not None and data.hasFormat(STEPS_MIME):
+            text = bytes(data.data(STEPS_MIME)).decode("utf-8", "replace")
+        else:
+            text = data.text() if data is not None else ""
+        if "VisionSteps" not in text[:CLIPBOARD_LIMIT]:
+            return self._say("ยังไม่มีขั้นตอนให้วาง คัดลอกขั้นตอนก่อน")
+        try:
+            if len(text) > CLIPBOARD_LIMIT:
+                raise ValueError("ข้อมูลใหญ่เกินไป")
+            part = Pipeline.from_dict(json.loads(text))  # ตรวจเหมือนเปิดไฟล์งาน
+        except (ValueError, RecursionError) as e:
+            return self._error(f"วางขั้นตอนไม่ได้: {e}")
+        self._paste(part)
+
+    def duplicate_steps(self):
+        if ids := self.chosen():
+            self._paste(self.pipe.pick(ids))
+        else:
+            self._say("เลือกขั้นตอนที่จะทำสำเนาก่อน")
+
+    def _paste(self, part):
+        if not part.steps:
+            return
+        ids = self.chosen()
+        rows = [i + 1 for i, s in enumerate(self.pipe.steps) if s.id in ids]
+        at = max(rows, default=0 if self.view_name == "canvas" else len(self.pipe.steps))
+        new = []
+
+        def change(pipe):
+            new.extend(pipe.paste(part, at))
+            return new[-1]
+
+        self._canvas_edit(change)
+        self._select_ids(new)
+
+    def ask_step(self):
+        if self.add_box is None:
+            self.add_box = AddStepBox(self)
+            self.add_box.chosen.connect(self._add_named)
+        self.add_box.ask(self.left.mapToGlobal(QPoint(12, 70)))
+
+    def _add_named(self, block_id):
+        if self.view_name == "canvas":
+            self.canvas.add_after(block_id)
+        else:
+            self.add_step(block_id)
+        self._steps_view().setFocus()
+
     def _canvas_edit(self, change):
         """การแก้จากผัง: change(pipe) คืน id ของขั้นที่จะเลือก หรือ None ให้เลือกขั้นเดิม"""
         state = self._snapshot()
@@ -337,15 +594,25 @@ class MainWindow(QMainWindow):
         self.refresh(at)
 
     def move_step(self, offset):
+        if len(self.chosen()) > 1:
+            return self._say("เลื่อนได้ทีละขั้น เลือกขั้นเดียวก่อน")
         if self.index is not None and 0 <= self.index + offset < len(self.pipe.steps):
             self._checkpoint()
+            upper = min(self.index, self.index + offset)
+            a, b = self.pipe.steps[upper:upper + 2]
+            if a.pos and b.pos and a.id in (self.pipe.wire(upper + 1, p.key) for p in b.block.ports):
+                a.pos, b.pos = b.pos, a.pos  # อยู่สายเดียวกัน สลับที่บนผังด้วย สายจะได้ไม่ไขว้
             self.refresh(self.pipe.move(self.index, offset))
 
     def delete_step(self):
-        if self.index is not None:
+        ids = self.chosen()
+        if self.view_name == "canvas" and (len(ids) > 1 or not ids):
+            return self.canvas.delete()
+        if ids:
             self._checkpoint()
-            at = self.index
-            self.pipe.remove(at)
+            for step_id in ids:
+                at = next(i for i, s in enumerate(self.pipe.steps) if s.id == step_id)
+                self.pipe.remove(at)
             self.refresh(at)
 
     def _toggled(self, item):
@@ -505,7 +772,7 @@ class MainWindow(QMainWindow):
         elif step is None:
             after = self.source
         elif not step.enabled:
-            note = "ขั้นนี้ปิดอยู่ ติ๊กถูกหน้าชื่อเพื่อเปิดใช้"
+            note = "ขั้นนี้ปิดอยู่ ภาพผ่านไปโดยไม่เปลี่ยน ติ๊กถูกที่ขั้นนี้หรือกด Space เพื่อเปิดใช้"
         for r in self.results.values():
             if r.output and r.output.objects is not None:
                 objects = r.output.objects
@@ -517,7 +784,13 @@ class MainWindow(QMainWindow):
         self._show_tool()
         self.message.setText(note)
         self.message.setVisible(bool(note))
-        self.verdict.setText(f"{verdict or '-'}\n{len(objects)} ชิ้น")
+        measured = any(r.output and r.output.objects is not None for r in self.results.values())
+        self.verdict.setText(f"{verdict or 'พบ'}\n{len(objects)} ชิ้น" if measured else "ยังไม่วัด")
+        self.rows.setCurrentIndex(0 if objects else 1)
+        self.no_rows.setText(
+            "ไม่พบชิ้นงาน ดูภาพหลังขั้นแยกวัตถุว่าชิ้นงานเป็นสีขาว และตรวจช่วงพื้นที่ที่ขั้นหาและวัดวัตถุ" if measured
+            else "เพิ่มขั้น \"หาและวัดวัตถุ\" แล้วขนาดของแต่ละชิ้นจะแสดงที่นี่"
+        )
         self.verdict.setStyleSheet({"OK": "background:#1b7f3b;color:white", "NG": "background:#c62828;color:white"}.get(verdict, ""))
         shown = objects[:500]
         self.table.setRowCount(len(shown))
@@ -545,10 +818,14 @@ class MainWindow(QMainWindow):
     def open_image(self):
         path, _ = QFileDialog.getOpenFileName(self, "เปิดภาพ", "", PATTERN)
         if path:
-            try:
-                self.load_image(read_image(path))
-            except ValueError as e:
-                self._error(str(e))
+            self.open_image_file(path)
+
+    def open_image_file(self, path):
+        try:
+            self.load_image(read_image(path))
+        except ValueError as e:
+            return self._error(str(e))
+        self._say(f"เปิดภาพ {Path(path).name} แล้ว")
 
     def _camera(self, on):
         if on:
@@ -613,7 +890,7 @@ class MainWindow(QMainWindow):
         name = self.camera_info.name if self.camera_info else ""
         short = name if len(name) <= 28 else name[:27] + "…"
         self.camera.setText(f"{'กล้องหลุด' if state == 'lost' else 'กล้องสด'}{': ' + short if short else ''}")
-        self.camera.setToolTip(f"{name}\nกดเพื่อเปิด กดอีกครั้งเพื่อหยุดที่ภาพล่าสุด ลูกศรด้านข้างใช้เลือกกล้อง".strip())
+        self.camera.setToolTip(tip("camera", f"{name or 'กล้องสด'}\nกดเพื่อเปิด กดอีกครั้งเพื่อหยุดที่ภาพล่าสุด ลูกศรด้านข้างใช้เลือกกล้อง"))
         self.camera_panel.set_state(state, name)
         if state == "lost":
             self.statusBar().showMessage(f"{name} หลุด เสียบสายกลับ โปรแกรมจะเปิดต่อให้เอง")
@@ -699,10 +976,47 @@ class MainWindow(QMainWindow):
             return
         path, _ = QFileDialog.getOpenFileName(self, "เปิดงาน", "", JOB_FILTER)
         if path:
-            try:
-                self._replace(Pipeline.from_dict(json.loads(Path(path).read_text(encoding="utf-8"))), Path(path))
-            except (OSError, ValueError, RecursionError) as e:
-                self._error(f"เปิดงานไม่ได้: {e}")
+            self._load_job(path)
+
+    def _load_job(self, path):
+        try:
+            self._replace(Pipeline.from_dict(json.loads(Path(path).read_text(encoding="utf-8"))), Path(path))
+        except (OSError, ValueError, RecursionError) as e:
+            return self._error(f"เปิดงานไม่ได้: {e}")
+        self._say(f"เปิดงาน {Path(path).name} แล้ว ไฟล์งานไม่เก็บภาพ ถ้าจะใช้ภาพอื่นกด {BY_ID['open_image'].text()}")
+
+    # ---------- ลากไฟล์มาวาง ----------
+    @staticmethod
+    def _droppable(mime) -> tuple[str, str]:
+        """(ไฟล์งาน, ไฟล์ภาพ) ตัวแรกของแต่ละชนิดที่ลากมา ว่าง = ไม่มี"""
+        paths = [u.toLocalFile() for u in mime.urls() if u.isLocalFile()]
+
+        def first(suffixes):
+            return next((p for p in paths if Path(p).suffix.lower() in suffixes), "")
+
+        return first((".vsteps",)), first(SUFFIXES)
+
+    def dragEnterEvent(self, event):
+        job, image = self._droppable(event.mimeData())
+        if job or image:
+            event.acceptProposedAction()
+            self.statusBar().showMessage("ปล่อยเพื่อเปิด " + " และ ".join(Path(p).name for p in (job, image) if p))
+
+    def dragLeaveEvent(self, event):
+        self.statusBar().clearMessage()
+
+    def dropEvent(self, event):
+        job, image = self._droppable(event.mimeData())
+        self.statusBar().clearMessage()
+        event.acceptProposedAction()
+        self.activateWindow()
+        QTimer.singleShot(0, lambda: self.open_files(job, image))  # กล่องข้อความต้องไม่ทำให้ต้นทางที่ลากมาค้าง
+
+    def open_files(self, job, image):
+        if job and self._may_discard():
+            self._load_job(job)
+        if image:
+            self.open_image_file(image)
 
     def save_job(self, as_new=False) -> bool:
         path = self.job_path
@@ -716,6 +1030,7 @@ class MainWindow(QMainWindow):
             return False
         self.job_path, self._saved = path, self._snapshot()
         self._changed()
+        self._say(f"บันทึก {path.name} แล้ว")
         return True
 
     # ---------- Python ----------
@@ -740,7 +1055,7 @@ class MainWindow(QMainWindow):
         if image.exists() and QMessageBox.question(self, "VisionSteps", f"มีไฟล์ {image.name} อยู่แล้ว ให้เขียนทับไหม") != QMessageBox.StandardButton.Yes:
             return
         if self._write(lambda: self.export_to(path)):
-            self.statusBar().showMessage(f"บันทึก {path.name} และ {image.name} แล้ว กด F5 เพื่อลองรัน", 8000)
+            self.statusBar().showMessage(f"บันทึก {path.name} และ {image.name} แล้ว กด {BY_ID['run_script'].text()} เพื่อลองรัน", 8000)
 
     def run_script(self):
         if self._process is not None:
@@ -796,6 +1111,7 @@ class MainWindow(QMainWindow):
         )
 
     def closeEvent(self, event):
+        self._finish_typing()
         if not self._may_discard():
             return event.ignore()
         if self.camera_driver_window:  # ปิดกล้องตอนนี้ OpenCV จะล้ม
@@ -805,5 +1121,6 @@ class MainWindow(QMainWindow):
             self._process.finished.disconnect()
             self._process.kill()
             self._process.waitForFinished(2000)
+        self._save_layout()
         self.worker.stop()
         event.accept()

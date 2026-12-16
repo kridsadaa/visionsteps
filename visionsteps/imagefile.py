@@ -3,7 +3,8 @@
 import cv2
 import numpy as np
 
-PATTERN = "ภาพ (*.png *.jpg *.jpeg *.bmp *.tif *.tiff *.webp)"
+SUFFIXES = (".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp")
+PATTERN = f"ภาพ ({' '.join('*' + s for s in SUFFIXES)})"
 
 
 def read_image(path) -> np.ndarray:
