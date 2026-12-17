@@ -45,6 +45,8 @@ class Worker(QThread):
     camera_report = Signal(object)  # CameraReport
     camera_rate = Signal(object, float)  # (กว้าง, สูง), ภาพต่อวินาทีที่ได้จริง
     camera_waiting = Signal(bool)  # True = ปิดกล้องไม่ได้จนกว่าหน้าต่างของไดรเวอร์จะปิด, False = ปิดแล้ว
+    inspected = Signal(int, object, object)  # หมายเลขจาก inspect(), ภาพที่ใช้ตรวจ, ผลทุกขั้นของภาพนั้น ส่งก่อน done ของภาพเดียวกัน
+    inspect_dropped = Signal(int)  # ภาพเปลี่ยนหรือเปลี่ยนกล้องก่อนได้ผล ไม่ได้ตรวจ
 
     def __init__(self):
         super().__init__()
@@ -54,6 +56,10 @@ class Worker(QThread):
         self._numbers = itertools.count(1)
         self._dirty = self._stop = False
         self._ready = True  # หน้าจอแสดงผลครั้งก่อนเสร็จแล้ว
+        # การตรวจหนึ่งครั้งต้องได้ผลของภาพเดียวที่ชัดเจน: ภาพนิ่งที่ใช้อยู่ หรือภาพจากกล้องที่เริ่มอ่านหลังสั่งตรวจ
+        self._inspect_numbers = itertools.count(1)
+        self._waiting: list[int] = []  # รอภาพใหม่จากกล้อง
+        self._tagged: list[int] = []  # ตรวจด้วย self._frame
 
     def _update(self, **values):
         with self._cond:
@@ -65,10 +71,35 @@ class Worker(QThread):
         self._update(_pipe=copy.deepcopy(pipe), _dirty=True)
 
     def set_image(self, image):
-        self._update(_frame=image, _camera=None, _dirty=True)
+        self._drop_inspections(_frame=image, _camera=None, _dirty=True)
 
     def set_camera(self, info: CameraInfo | None, saved=None, start=None):
-        self._update(_camera=CameraRequest(info, dict(saved or {}), dict(start or {})), _commands=[])
+        self._drop_inspections(_camera=CameraRequest(info, dict(saved or {}), dict(start or {})), _commands=[])
+
+    def inspect(self) -> int:
+        """สั่งตรวจหนึ่งครั้ง คืนหมายเลขไว้เทียบกับ inspected ภาพนิ่ง: ตรวจภาพที่ใช้อยู่ กล้อง: ตรวจภาพถัดไปที่อ่านหลังสั่ง"""
+        with self._cond:
+            number = next(self._inspect_numbers)
+            if self._camera is None:
+                self._tagged.append(number)
+                self._dirty = True
+            else:
+                self._waiting.append(number)
+            self._cond.notify()
+        return number
+
+    def cancel_inspections(self):
+        """ทิ้งการตรวจที่ยังไม่ได้ผล โดยไม่ส่ง inspect_dropped"""
+        self._update(_waiting=[], _tagged=[])
+
+    def _drop_inspections(self, **values):
+        """ภาพหรือกล้องเปลี่ยน การตรวจที่ค้างไม่มีภาพที่ตรงกับตอนสั่งแล้ว"""
+        with self._cond:
+            dropped = self._waiting + self._tagged
+            self._waiting, self._tagged = [], []
+        self._update(**values)
+        for number in dropped:
+            self.inspect_dropped.emit(number)
 
     def camera_command(self, name, key=None, value=None) -> int:
         """name: probe, set, reset หรือ driver คืนหมายเลขคำสั่งไว้เทียบกับ CameraReport.number"""
@@ -104,6 +135,7 @@ class Worker(QThread):
                     if self._stop:
                         return
                     wanted, commands, self._commands = self._camera, self._commands, []
+                    asked = list(self._waiting)  # สั่งก่อนเริ่มอ่านภาพนี้ ภาพนี้จึงได้หลังสั่ง
                 if (live.request if live else None) is not wanted:
                     if live is not None:
                         live.close()
@@ -112,14 +144,20 @@ class Worker(QThread):
                 with self._cond:
                     if frame is not None and self._camera is wanted:
                         self._frame, self._dirty = frame, True
+                        if asked:
+                            self._waiting = [n for n in self._waiting if n not in asked]
+                            self._tagged += asked  # ภาพที่ติดหมายเลขแล้วถูกแทนก่อนประมวลผล หมายเลขย้ายไปภาพใหม่ ซึ่งก็ได้หลังสั่งเช่นกัน
                     if not (self._dirty and self._ready) or self._frame is None or self._pipe is None:
                         if self._frame is None or self._pipe is None:
                             self._dirty = False
                         continue
                     source, pipe = self._frame, self._pipe
+                    tags, self._tagged = self._tagged, []
                     self._dirty = self._ready = False
                 start = time.perf_counter()
                 results = pipe.run(source)
+                for number in tags:
+                    self.inspected.emit(number, source, results)
                 self.done.emit(source, results, (time.perf_counter() - start) * 1000)
         finally:
             if live is not None:
