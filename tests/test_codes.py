@@ -143,3 +143,21 @@ def test_text_from_a_code_is_never_shown_as_html(qapp_window=None):
     assert info.note.textFormat() == Qt.TextFormat.PlainText
     columns = table_columns([{"x": 1, "text": "<img src=x>", "kind": "QR"}])
     assert [c[1] for c in columns] == ["x", "ข้อความ", "ชนิด"]
+
+
+def test_text_column_gets_the_free_width():
+    from PySide6.QtWidgets import QApplication, QHeaderView
+
+    from visionsteps.window import MainWindow, table_columns
+
+    QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        window._set_columns(table_columns([{"x": 1, "y": 2, "w": 3, "h": 4, "area": 5, "diameter": 6, "text": "VS-0001", "kind": "QR"}]))
+        header = window.table.horizontalHeader()
+        modes = [header.sectionResizeMode(c) for c in range(header.count())]
+        assert modes[6] == QHeaderView.ResizeMode.Stretch
+        assert all(m == QHeaderView.ResizeMode.ResizeToContents for i, m in enumerate(modes) if i != 6)
+    finally:
+        window.worker.stop()
+        window.deleteLater()

@@ -852,9 +852,10 @@ class MainWindow(QMainWindow):
         two_lines = any(unit.startswith("มม") for _, _, unit in columns)
         self.table.setColumnCount(len(columns))
         self.table.setHorizontalHeaderLabels([f"{SHORT.get(key, title)}\n{unit}" if two_lines and unit else title for key, title, unit in columns])
-        header.setStretchLastSection(two_lines)
+        wide = "text" in [c[0] for c in columns]  # ข้อความที่อ่านได้ยาวกว่าตัวเลข ให้ช่องนี้ได้ที่ว่างทั้งหมด
+        header.setStretchLastSection(two_lines and not wide)
         for c, (key, title, unit) in enumerate(columns):
-            fit = two_lines or key.startswith("diameter")  # หัวยาว ห้ามตัด
+            fit = (two_lines or wide or key.startswith("diameter")) and key != "text"  # หัวยาว ห้ามตัด
             header.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents if fit else QHeaderView.ResizeMode.Stretch)
             self.table.horizontalHeaderItem(c).setToolTip(f"{title} หน่วย {unit}" if unit else title)
 

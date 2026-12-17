@@ -19,7 +19,6 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-JUDGE_BLOCKS = ("judge",)  # block ที่ให้ผล OK/NG
 OBJECTS_IN_ROW = 200  # ค่าที่วัดในหนึ่งแถว CSV ไม่เกินเท่านี้ชิ้น เซลล์ของ Excel ยาวได้ไม่เกิน 32767 ตัวอักษร
 IMAGES_WAITING = 8  # ภาพที่รอเขียนเกินเท่านี้ ภาพใหม่จะไม่ถูกเก็บ หน่วยความจำจึงไม่บวม
 MIN_FREE_BYTES = 200 * 1024 * 1024  # พื้นที่ว่างน้อยกว่านี้ หยุดเก็บภาพ
@@ -29,7 +28,7 @@ SAVE_IMAGES = (("ng", "เฉพาะ NG"), ("all", "ทุกภาพ"), ("no
 
 def has_judge(pipe) -> bool:
     """งานที่มีขั้นตัดสิน OK/NG เปิดใช้อยู่ โหมดตรวจงานต้องมีขั้นนี้"""
-    return any(s.enabled and s.block_id in JUDGE_BLOCKS for s in pipe.steps)
+    return any(s.enabled and s.block.makes_result for s in pipe.steps)
 
 
 @dataclass
