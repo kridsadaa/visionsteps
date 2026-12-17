@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import json
 import sys
 import tempfile
@@ -63,7 +64,7 @@ COLUMNS = (
     ("w_mm", "กว้าง", "มม."), ("h_mm", "สูง", "มม."), ("diameter_mm", "เส้นผ่านศูนย์กลาง", "มม."), ("area_mm2", "พื้นที่", "มม.²"),
 )
 SHORT = {"diameter": "Ø", "diameter_mm": "Ø"}  # หัวสองบรรทัดเมื่อมีค่า มม. ตารางแคบ จึงใช้สัญลักษณ์แทนคำยาว
-EXTRA_COLUMNS = {"text": "ข้อความ"}
+EXTRA_COLUMNS = {"text": "ข้อความ", "kind": "ชนิด"}
 KNOWN = {c[0] for c in COLUMNS}
 VIEW_WIDTHS = {"canvas": [470, 600, 290], "list": [280, 780, 300]}
 WINDOW_SIZE = (1360, 820)
@@ -812,7 +813,8 @@ class MainWindow(QMainWindow):
                 value = obj.get(key, "")
                 item = QTableWidgetItem(f"{value:g}" if isinstance(value, (int, float)) and not isinstance(value, bool) else str(value))
                 if isinstance(value, str) and value:
-                    item.setToolTip(value)  # ข้อความยาวถูกตัดในช่องแคบ
+                    # ข้อความยาวถูกตัดในช่องแคบ ข้อความจาก QR เชื่อถือไม่ได้ จึงไม่ให้ Qt ตีความเป็น HTML
+                    item.setToolTip(f"<p style='white-space:pre-wrap'>{html.escape(value[:2000])}</p>")
                 self.table.setItem(r, c, item)
 
     def _set_columns(self, columns):

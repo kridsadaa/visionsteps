@@ -294,6 +294,7 @@ class StepInfo(QScrollArea):
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setFixedHeight(self.HEIGHT)
         self.help, self.note = WrapLabel("", "tool"), WrapLabel("", "note")
+        self.note.setTextFormat(Qt.TextFormat.PlainText)  # มีข้อความจากภาพ เช่น QR ห้ามตีความเป็น HTML
         inner = QWidget()
         column = QVBoxLayout(inner)
         column.setContentsMargins(0, 0, 6, 0)
