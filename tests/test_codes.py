@@ -104,8 +104,9 @@ def test_non_ascii_text_goes_to_note_not_image():
 
 
 def test_very_long_text_is_cut_in_note_only():
-    text = "VS-" + "0123456789" * 40
-    last = read(qr(text, 3))
+    # ยาวเกิน 80 ตัวอักษรก็พอทดสอบการตัดบรรทัด QR ที่แน่นกว่านี้ OpenCV 4.10 อ่านไม่ออก
+    text = "VS-" + "0123456789" * 10
+    last = read(qr(text, 5))
     assert last.objects[0]["text"] == text
     line = last.note.splitlines()[1]
     assert len(line) < 120 and line.endswith("…")
