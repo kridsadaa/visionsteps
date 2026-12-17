@@ -38,7 +38,7 @@
 ## ข้อจำกัด
 
 - ใช้เพื่อการเรียนและทดลอง ยังไม่ได้ทดสอบสำหรับตัดสินชิ้นงานจริงในไลน์ผลิต
-- ขนาดที่วัดเป็นพิกเซล ยังไม่แปลงเป็นมิลลิเมตร
+- การวัดเป็นมิลลิเมตร (รุ่นทดลอง 0.3.0) ใช้มาตราส่วนเดียวทั้งภาพ ไม่แก้ความบิดเบี้ยวของเลนส์ รุ่น 0.2.0 วัดเป็นพิกเซลเท่านั้น
 - ยังไม่รองรับกล้องอุตสาหกรรม, PLC, ไฟล์วิดีโอ และโมเดล AI
 
 ## Code signing policy
@@ -54,7 +54,7 @@
 
 ### Privacy policy
 
-This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. Images and camera video are processed on your computer. Job files, exported scripts and images are saved only where you choose. Window and camera settings are kept in `%APPDATA%\VisionSteps`, and running a script writes a temporary log to your Windows temp folder.
+This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. Images and camera video are processed on your computer. Job files, exported scripts, images and inspection logs are saved only where you choose. Window and camera settings are kept in `%APPDATA%\VisionSteps`, and running a script writes a temporary log to your Windows temp folder.
 
 ### Uninstall
 
