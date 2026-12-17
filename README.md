@@ -15,8 +15,6 @@
 
 ใช้กับ Windows 10/11 64-bit ไม่ต้องติดตั้ง Python หรือ OpenCV และใช้งานได้โดยไม่มีอินเทอร์เน็ต โปรแกรมยังไม่มีลายเซ็นดิจิทัล Windows หรือโปรแกรมป้องกันไวรัสจึงอาจเตือนว่าเป็นโปรแกรมที่ไม่รู้จัก เครื่องขององค์กรให้ฝ่าย IT ตรวจและอนุญาตก่อน ค่า SHA-256 ของ zip และ `.exe` อยู่ในหน้า release
 
-สมัครขอลายเซ็นจาก SignPath Foundation แล้ว กำลังรอผล ดู [Code signing policy](#code-signing-policy)
-
 ตรวจว่าไฟล์สร้างจาก repo นี้จริง: `gh attestation verify VisionSteps-<เวอร์ชัน>-windows-x64.zip --repo kridsadaa/visionsteps`
 
 ## เริ่มใช้
@@ -43,14 +41,12 @@
 
 ## Code signing policy
 
-**สถานะ: สมัครกับ SignPath Foundation แล้ว กำลังรอผล ไฟล์ที่แจกตอนนี้ยังไม่มีลายเซ็น** หากได้รับอนุมัติ รุ่นที่เซ็นแล้วจะใช้นโยบายต่อไปนี้
+**ไฟล์ที่แจกตอนนี้ยังไม่มีลายเซ็นดิจิทัล** จะสมัครขอลายเซ็นสำหรับโปรเจกต์ open source อีกครั้งเมื่อมีผู้ใช้มากขึ้น ระหว่างนี้ตรวจไฟล์ได้จากค่า SHA-256 และใบรับรองที่มาในหัวข้อดาวน์โหลด
 
-*Status: we have applied to SignPath Foundation and are waiting for the result. Current releases are not signed. If the project is accepted, signed releases will follow this policy:*
+*Current releases are not signed. We plan to apply for open source code signing again when the project has more users. Until then, check downloads with the SHA-256 values and the build attestation.*
 
-- Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
-- Committers and reviewers: [kridsadaa](https://github.com/kridsadaa). Changes proposed by anyone else are reviewed before they are merged.
-- Approver: [kridsadaa](https://github.com/kridsadaa). Every release is approved by hand before it is signed.
-- Only files built from this repository by [GitHub Actions](.github/workflows/ci.yml) are signed.
+- Committer, reviewer and release approver: [kridsadaa](https://github.com/kridsadaa). Changes proposed by anyone else are reviewed before they are merged.
+- Released files are built from this repository by [GitHub Actions](.github/workflows/ci.yml).
 
 ### Privacy policy
 
