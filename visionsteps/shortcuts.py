@@ -17,6 +17,7 @@ STEPS = "ผังหรือรายการ"  # กล่องซ้าย
 NODES = "ขั้นในผังหรือรายการ"  # ตัวผังหรือตัวรายการเท่านั้น เพราะ Space ใช้กดปุ่มด้วย
 STEPS_PANEL = "ผัง รายการ หรือแผงปรับค่า"
 CANVAS, IMAGE, FRAME, FIELD, CODE = "ผัง", "ช่องภาพ", "ช่องภาพของขั้น ROI", "ช่องตัวเลข", "โค้ดและตารางผล"
+RUNNING = "โหมดตรวจงาน ยกเว้นช่องตัวเลข"
 
 
 @dataclass(frozen=True)
@@ -79,6 +80,8 @@ TABLE = (
     Shortcut("zoom_full", VIEW, "ขนาดจริง 100%", ("Ctrl+1",), help="1 พิกเซลของภาพเท่ากับ 1 พิกเซลของจอ"),
 
     Shortcut("camera", RUN, "กล้องสด", ("Ctrl+L",), help="กดอีกครั้งเพื่อหยุดที่ภาพล่าสุด"),
+    Shortcut("run_mode", RUN, "โหมดตรวจงาน", ("Ctrl+R",), help="ล็อกงาน แล้วกดตรวจทีละครั้งหรือตั้งเวลา นับ OK/NG\nกดอีกครั้งเพื่อออก"),
+    Shortcut("inspect_now", RUN, "ตรวจหนึ่งครั้ง", ("Space",), RUNNING, "ภาพนิ่งตรวจภาพที่เปิดอยู่ กล้องตรวจภาพถัดไปหลังกด", native=True),
     Shortcut("export", RUN, "Export .py", ("Ctrl+E",), help="บันทึกโค้ด Python พร้อมภาพที่ใช้อยู่"),
     Shortcut("run_script", RUN, "รันไฟล์ .py", ("F5",), help="เลือกไฟล์ .py ที่เชื่อถือได้มารัน"),
     Shortcut("shortcuts", RUN, "คีย์ลัด", (Std.HelpContents,)),

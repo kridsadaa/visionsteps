@@ -52,6 +52,7 @@ from .engine import SOURCE, Pipeline
 from .export import to_python
 from .imagefile import PATTERN, SUFFIXES, read_image, write_png
 from .imageview import ImageView
+from .run_panel import RunMode
 from .shortcuts import BY_ID, NODES, STEPS, STEPS_PANEL, WINDOW, tip
 from .widgets import ParamPanel
 from .worker import CameraLister, Worker
@@ -80,6 +81,7 @@ class MainWindow(QMainWindow):
 
         self.worker = Worker()
         self._build()
+        self.run_mode = RunMode(self)  # โหมดตรวจงาน ต้องมีก่อนเมนูกล้องบอกสถานะครั้งแรก
         self._menus()
         self.worker.done.connect(self._show_results)
         self.worker.camera_failed.connect(self._camera_failed)
@@ -279,7 +281,9 @@ class MainWindow(QMainWindow):
         self.bar = self.addToolBar("หลัก")
         self.bar.setMovable(False)
         self.bar.toggleViewAction().setEnabled(False)  # ซ่อนแล้วผู้เรียนหาทางเปิดกลับไม่เจอ
-        file, edit, view, camera, python, sample, about = (self.menuBar().addMenu(t) for t in ("ไฟล์", "แก้ไข", "มุมมอง", "กล้อง", "Python", "ตัวอย่าง", "ช่วยเหลือ"))
+        file, edit, view, camera, run, python, sample, about = (
+            self.menuBar().addMenu(t) for t in ("ไฟล์", "แก้ไข", "มุมมอง", "กล้อง", "ตรวจงาน", "Python", "ตัวอย่าง", "ช่วยเหลือ")
+        )
         self._action(file, "open_image", self.open_image, bar=True)
         self.camera = self._action(camera, "camera", self._camera, bar=True, checkable=True)
         self._action(file, "บันทึกภาพผล", self.save_image)
@@ -327,10 +331,11 @@ class MainWindow(QMainWindow):
         self._action(python, "export", self.export, bar=True)
         self._action(python, "run_script", self.run_script, bar=True)
         self._camera_menu(camera)
+        self.run_action = self._action(run, "run_mode", self.run_mode.set_on, bar=True, checkable=True)
         for name, make in samples.SAMPLES:
             self._action(sample, f"ภาพ: {name}", lambda m=make: self.load_image(m()))
         sample.addSeparator()
-        self._action(sample, "งานสำเร็จรูป: นับแหวนและตัดสิน OK/NG", self.load_example)
+        self.example_action = self._action(sample, "งานสำเร็จรูป: นับแหวนและตัดสิน OK/NG", self.load_example)
         self._action(about, "shortcuts", self.show_shortcuts)
         self._action(about, "เกี่ยวกับ VisionSteps", self._about)
 
@@ -461,8 +466,14 @@ class MainWindow(QMainWindow):
         self._last_edit = (key, now)
         self._redo.clear()
 
+    def _locked(self) -> bool:
+        """โหมดตรวจงานล็อกงานไว้ การแก้ทุกทางหยุดที่นี่ แม้ปุ่มหรือคำสั่งจะหลุดมาได้"""
+        if self.run_mode.active:
+            self._say("อยู่ในโหมดตรวจงาน แก้งานไม่ได้ ออกจากโหมดก่อน")
+        return self.run_mode.active
+
     def _travel(self, source, target):
-        if source:
+        if source and not self._locked():
             target.append(self._snapshot())
             self.pipe = Pipeline.from_dict(json.loads(source.pop()))
             self._last_edit = ("", 0.0)
@@ -541,7 +552,7 @@ class MainWindow(QMainWindow):
             self._say("เลือกขั้นตอนที่จะทำสำเนาก่อน")
 
     def _paste(self, part):
-        if not part.steps:
+        if not part.steps or self._locked():
             return
         ids = self.chosen()
         rows = [i + 1 for i, s in enumerate(self.pipe.steps) if s.id in ids]
@@ -570,6 +581,8 @@ class MainWindow(QMainWindow):
 
     def _canvas_edit(self, change):
         """การแก้จากผัง: change(pipe) คืน id ของขั้นที่จะเลือก หรือ None ให้เลือกขั้นเดิม"""
+        if self._locked():
+            return self.canvas.sync(self.pipe, self._current_id())  # ผังอาจขยับไปก่อนแล้ว
         state = self._snapshot()
         current = self._current_id()
         try:
@@ -587,12 +600,16 @@ class MainWindow(QMainWindow):
         self.steps.setCurrentRow(next((i for i, s in enumerate(self.pipe.steps) if s.id == step_id), -1))
 
     def add_step(self, block_id):
+        if self._locked():
+            return
         self._checkpoint()
         at = len(self.pipe.steps) if self.index is None else self.index + 1
         self.pipe.add(block_id, at=at)
         self.refresh(at)
 
     def move_step(self, offset):
+        if self._locked():
+            return
         if len(self.chosen()) > 1:
             return self._say("เลื่อนได้ทีละขั้น เลือกขั้นเดียวก่อน")
         if self.index is not None and 0 <= self.index + offset < len(self.pipe.steps):
@@ -604,6 +621,8 @@ class MainWindow(QMainWindow):
             self.refresh(self.pipe.move(self.index, offset))
 
     def delete_step(self):
+        if self._locked():
+            return
         ids = self.chosen()
         if self.view_name == "canvas" and (len(ids) > 1 or not ids):
             return self.canvas.delete()
@@ -617,6 +636,8 @@ class MainWindow(QMainWindow):
     def _toggled(self, item):
         i = self.steps.row(item)
         on = item.checkState() == Qt.CheckState.Checked
+        if self.pipe.steps[i].enabled != on and self._locked():
+            return self.refresh(i)
         if self.pipe.steps[i].enabled != on:
             self._checkpoint()
             self.pipe.steps[i].enabled = on
@@ -631,6 +652,8 @@ class MainWindow(QMainWindow):
         self._set_params({key: value}, merge)
 
     def _set_params(self, values, merge=""):
+        if self._locked():
+            return self.panel.show_step(self.pipe, self.index)
         step = self.pipe.steps[self.index]
         new = step.block.clean({**step.params, **values})
         if new == step.params:
@@ -644,6 +667,8 @@ class MainWindow(QMainWindow):
         self._changed()
 
     def _input(self, key, value):
+        if self._locked():
+            return self.panel.show_step(self.pipe, self.index)
         self._checkpoint()
         self.pipe.steps[self.index].inputs[key] = value
         self._changed()
@@ -680,7 +705,7 @@ class MainWindow(QMainWindow):
 
     def _tool_target(self):
         """ขั้นที่เลือก ถ้าภาพในช่องซ้ายเป็นภาพเข้าของขั้นนี้จริง ไม่ใช่ภาพค้างจากขั้นอื่น"""
-        step = None if self.index is None else self.pipe.steps[self.index]
+        step = None if self.index is None or self.run_mode.active else self.pipe.steps[self.index]
         return step if step and step.id == self._tool_step and self.before.image is not None else None
 
     def _show_tool(self):
@@ -896,6 +921,7 @@ class MainWindow(QMainWindow):
 
     def _camera_state(self, state):
         """off, opening, live หรือ lost"""
+        self.run_mode.camera_state(state)
         name = self.camera_info.name if self.camera_info else ""
         short = name if len(name) <= 28 else name[:27] + "…"
         self.camera.setText(f"{'กล้องหลุด' if state == 'lost' else 'กล้องสด'}{': ' + short if short else ''}")
@@ -963,6 +989,7 @@ class MainWindow(QMainWindow):
         return self.save_job() if box.clickedButton() is save else box.clickedButton() is drop
 
     def _replace(self, pipe, path):
+        self.run_mode.job_replaced()
         settle(pipe)
         self.pipe, self.job_path = pipe, path
         self.canvas.reset_view()
@@ -1022,6 +1049,9 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(0, lambda: self.open_files(job, image))  # กล่องข้อความต้องไม่ทำให้ต้นทางที่ลากมาค้าง
 
     def open_files(self, job, image):
+        if job and self.run_mode.active:
+            self._error("อยู่ในโหมดตรวจงาน ออกจากโหมดก่อนแล้วค่อยเปิดงานอื่น")
+            job = ""
         if job and self._may_discard():
             self._load_job(job)
         if image:
@@ -1130,6 +1160,7 @@ class MainWindow(QMainWindow):
             self._process.finished.disconnect()
             self._process.kill()
             self._process.waitForFinished(2000)
+        self.run_mode.leave()  # ปิดไฟล์บันทึกผล และคืนขนาดช่องก่อนจำ
         self._save_layout()
         self.worker.stop()
         event.accept()
