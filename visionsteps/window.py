@@ -57,7 +57,13 @@ from .widgets import ParamPanel
 from .worker import CameraLister, Worker
 
 JOB_FILTER = "งาน VisionSteps (*.vsteps)"
-COLUMNS = (("x", "x"), ("y", "y"), ("w", "กว้าง"), ("h", "สูง"), ("area", "พื้นที่"), ("diameter", "เส้นผ่านศูนย์กลาง"))
+# ตารางผลวัด: (ค่า, หัวตาราง, หน่วย) แสดงเฉพาะค่าที่ชิ้นงานมีจริง ตามลำดับนี้ ค่าอื่นต่อท้ายเป็นข้อความ
+COLUMNS = (
+    ("x", "x", "px"), ("y", "y", "px"), ("w", "กว้าง", "px"), ("h", "สูง", "px"), ("area", "พื้นที่", "px²"), ("diameter", "เส้นผ่านศูนย์กลาง", "px"),
+    ("w_mm", "กว้าง มม.", "มม."), ("h_mm", "สูง มม.", "มม."), ("diameter_mm", "เส้นผ่านศูนย์กลาง มม.", "มม."), ("area_mm2", "พื้นที่ มม.²", "มม.²"),
+)
+EXTRA_COLUMNS = {"text": "ข้อความ"}
+KNOWN = {c[0] for c in COLUMNS}
 VIEW_WIDTHS = {"canvas": [470, 600, 290], "list": [280, 780, 300]}
 WINDOW_SIZE = (1360, 820)
 CLIPBOARD_LIMIT = 2_000_000  # ตัวอักษร ข้อความยาวกว่านี้ไม่ใช่ขั้นตอนที่คัดลอกมา
@@ -65,6 +71,13 @@ CLIPBOARD_LIMIT = 2_000_000  # ตัวอักษร ข้อความย
 
 def settings() -> QSettings:
     return QSettings(QSettings.Format.IniFormat, QSettings.Scope.UserScope, "VisionSteps", "VisionSteps")
+
+
+def table_columns(objects) -> tuple:
+    """คอลัมน์ของตารางผลวัด ตามค่าที่ชิ้นงานมีจริง"""
+    keys = list(dict.fromkeys(k for o in objects for k in o))
+    known = tuple(c for c in COLUMNS if c[0] in keys)
+    return known + tuple((k, EXTRA_COLUMNS.get(k, k), "") for k in keys if k not in KNOWN)
 
 
 class MainWindow(QMainWindow):
@@ -173,12 +186,9 @@ class MainWindow(QMainWindow):
         self.verdict.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.verdict.setFixedWidth(130)  # ข้อความเปลี่ยนตามภาพสดได้โดยตารางไม่ขยับ
         self.verdict.setWordWrap(True)
-        self.table = QTableWidget(0, len(COLUMNS))
-        self.table.setHorizontalHeaderLabels([t for _, t in COLUMNS])
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        self.table.horizontalHeader().setSectionResizeMode(len(COLUMNS) - 1, QHeaderView.ResizeMode.ResizeToContents)  # หัวยาวที่สุด ห้ามตัด
-        for c in range(len(COLUMNS)):
-            self.table.horizontalHeaderItem(c).setToolTip("หน่วย px²" if COLUMNS[c][0] == "area" else "หน่วย px")
+        self.table = QTableWidget()
+        self.columns = ()
+        self._set_columns(COLUMNS[:6])
         self.no_rows = QLabel()
         self.no_rows.setObjectName("hint")
         self.no_rows.setWordWrap(True)
@@ -794,10 +804,27 @@ class MainWindow(QMainWindow):
         )
         self.verdict.setStyleSheet({"OK": "background:#1b7f3b;color:white", "NG": "background:#c62828;color:white"}.get(verdict, ""))
         shown = objects[:500]
+        self._set_columns(table_columns(shown) if shown else self.columns)
         self.table.setRowCount(len(shown))
         for r, obj in enumerate(shown):
-            for c, (key, _) in enumerate(COLUMNS):
-                self.table.setItem(r, c, QTableWidgetItem(f"{obj[key]:g}"))
+            for c, (key, _, _) in enumerate(self.columns):
+                value = obj.get(key, "")
+                item = QTableWidgetItem(f"{value:g}" if isinstance(value, (int, float)) and not isinstance(value, bool) else str(value))
+                if isinstance(value, str) and value:
+                    item.setToolTip(value)  # ข้อความยาวถูกตัดในช่องแคบ
+                self.table.setItem(r, c, item)
+
+    def _set_columns(self, columns):
+        """เปลี่ยนหัวตารางเมื่อชุดค่าที่วัดได้เปลี่ยน เช่น เพิ่มขั้นแปลงหน่วย"""
+        if columns == self.columns:
+            return
+        self.columns = columns
+        header = self.table.horizontalHeader()
+        self.table.setColumnCount(len(columns))
+        self.table.setHorizontalHeaderLabels([title for _, title, _ in columns])
+        for c, (key, title, unit) in enumerate(columns):
+            header.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents if key.startswith("diameter") else QHeaderView.ResizeMode.Stretch)  # หัวยาว ห้ามตัด
+            self.table.horizontalHeaderItem(c).setToolTip(f"{title.removesuffix(' ' + unit)} หน่วย {unit}" if unit else title)
 
     def _passed_image(self, step):
         """ภาพที่ผ่านขั้นที่ปิดไว้ไปให้ขั้นถัดไป"""
