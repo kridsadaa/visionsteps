@@ -92,7 +92,7 @@ class NumberEdit(QWidget):
         row.setContentsMargins(0, 0, 0, 0)
         self.spin = IntSpin() if spec.is_int else FloatSpin()
         if not spec.is_int:
-            self.spin.setDecimals(1)
+            self.spin.setDecimals(4 if spec.fine else 1)  # มม. ต่อพิกเซลต้องละเอียดถึง 0.0001
         self.spin.setRange(spec.low, spec.high)
         self.spin.setSingleStep(spec.step)
         self.spin.setValue(value)

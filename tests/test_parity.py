@@ -8,6 +8,7 @@ import pytest
 from visionsteps import samples
 from visionsteps.blocks import BLOCKS
 from visionsteps.blocks.base import Choice, Number
+from visionsteps.blocks.judge import IN_MM
 from visionsteps.engine import Pipeline
 from visionsteps.export import to_python
 
@@ -51,8 +52,10 @@ def test_every_block(block_id, before):
         pipe = Pipeline()
         for b in before:
             pipe.add(b, {"x": 10, "y": 10, "w": 80, "h": 80} if b == "roi" else None)
-        if block_id == "judge":
+        if block.ports[0].kind == "objects":  # ตัดสินและแปลงหน่วยต้องมีผลวัดก่อน
             pipe.add("contours")
+            if params.get("measure") in IN_MM:
+                pipe.add("units")
         pipe.add(block_id, params)
         check(pipe, source)
 
