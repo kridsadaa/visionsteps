@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 # รุ่นที่ใช้สร้างไฟล์แจก ล็อกไว้เพื่อให้ build ซ้ำได้ผลเดิม
 PySide6-Essentials==6.12.1
-opencv-python==4.13.0.92
+opencv-python==5.1.0.95
 numpy==2.5.5
 cv2-enumerate-cameras==1.4.0
 pyinstaller==6.22.3
