@@ -15,6 +15,8 @@
 
 ใช้กับ Windows 10/11 64-bit ไม่ต้องติดตั้ง Python หรือ OpenCV และใช้งานได้โดยไม่มีอินเทอร์เน็ต โปรแกรมยังไม่มีลายเซ็นดิจิทัล Windows หรือโปรแกรมป้องกันไวรัสจึงอาจเตือนว่าเป็นโปรแกรมที่ไม่รู้จัก เครื่องขององค์กรให้ฝ่าย IT ตรวจและอนุญาตก่อน ค่า SHA-256 ของ zip และ `.exe` อยู่ในหน้า release
 
+กำลังเตรียมสมัครขอลายเซ็นจาก SignPath Foundation ดู [Code signing policy](#code-signing-policy)
+
 ตรวจว่าไฟล์สร้างจาก repo นี้จริง: `gh attestation verify VisionSteps-<เวอร์ชัน>-windows-x64.zip --repo kridsadaa/visionsteps`
 
 ## เริ่มใช้
@@ -38,6 +40,25 @@
 - ใช้เพื่อการเรียนและทดลอง ยังไม่ได้ทดสอบสำหรับตัดสินชิ้นงานจริงในไลน์ผลิต
 - ขนาดที่วัดเป็นพิกเซล ยังไม่แปลงเป็นมิลลิเมตร
 - ยังไม่รองรับกล้องอุตสาหกรรม, PLC, ไฟล์วิดีโอ และโมเดล AI
+
+## Code signing policy
+
+**สถานะ: กำลังเตรียมสมัครกับ SignPath Foundation ไฟล์ที่แจกตอนนี้ยังไม่มีลายเซ็น** หากได้รับอนุมัติ รุ่นที่เซ็นแล้วจะใช้นโยบายต่อไปนี้
+
+*Status: we are preparing an application to SignPath Foundation. Current releases are not signed. If the project is accepted, signed releases will follow this policy:*
+
+- Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+- Committers and reviewers: [kridsadaa](https://github.com/kridsadaa). Changes proposed by anyone else are reviewed before they are merged.
+- Approver: [kridsadaa](https://github.com/kridsadaa). Every release is approved by hand before it is signed.
+- Only files built from this repository by [GitHub Actions](.github/workflows/ci.yml) are signed.
+
+### Privacy policy
+
+This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. Images and camera video are processed on your computer. Job files, exported scripts and images are saved only where you choose. Window and camera settings are kept in `%APPDATA%\VisionSteps`, and running a script writes a temporary log to your Windows temp folder.
+
+### Uninstall
+
+There is no installer. Delete the extracted folder, and `%APPDATA%\VisionSteps` if you also want to remove the settings.
 
 ## พัฒนาต่อ
 
