@@ -86,3 +86,14 @@ def test_hsv_pick_selects_red_across_zero():
     pipe.add("hsv_range", p)
     c = pipe.add("contours")
     assert len(pipe.run(img)[c.id].output.objects) == 3
+
+
+def test_objects_carry_their_unit_through_the_plan():
+    pipe = samples.example()
+    judge = pipe.steps[-1]
+    units = pipe.add("units", at=len(pipe.steps) - 1)
+    kinds = {p.step.id: p for p in pipe.plan()}
+    assert kinds[pipe.steps[-3].id].objects_kind == "px" and kinds[units.id].objects_kind == "mm"
+    assert kinds[judge.id].kinds["objects"] == "mm" and kinds[judge.id].refs["image"] == units.id
+    units.enabled = False
+    assert {p.step.id: p for p in pipe.plan()}[judge.id].kinds["objects"] == "px"
