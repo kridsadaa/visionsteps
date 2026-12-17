@@ -6,7 +6,7 @@ from .base import COLOR, MM, Block, Choice, Number, Output, Port
 CONVERTED = (("w_mm", "w", 1), ("h_mm", "h", 1), ("diameter_mm", "diameter", 1), ("area_mm2", "area", 2))
 DIGITS = 2  # ปัดค่ามิลลิเมตรเป็นทศนิยม 2 ตำแหน่ง ทั้งในโปรแกรมและโค้ดที่ export
 REFERENCE = (("diameter", "เส้นผ่านศูนย์กลาง (ชิ้นกลม)"), ("w", "ความกว้าง"), ("h", "ความสูง"))
-KEEP = "ใช้ได้เมื่อระยะกล้อง ซูม และความละเอียดภาพเท่าเดิม และชิ้นงานวางราบกับพื้น ถ้าเปลี่ยนต้องตั้งค่าใหม่"
+KEEP = "ใช้ได้เมื่อระยะกล้อง ซูม ความละเอียดภาพเท่าเดิม และชิ้นงานวางราบ"
 
 
 def convert(o: dict, scale) -> dict:
@@ -21,7 +21,7 @@ def reference(objects: list[dict]) -> int:
 
 class Units(Block):
     id = "units"
-    name = "แปลงหน่วยเป็นมิลลิเมตร"
+    name = "แปลงหน่วย (px → มม.)"
     help = (
         "เปลี่ยนขนาดที่วัดเป็นพิกเซลให้เป็นมิลลิเมตร วางชิ้นที่รู้ขนาดจริงในภาพ ใส่ขนาดจริง "
         "แล้วกดปุ่มตั้งค่าจากชิ้นอ้างอิง โปรแกรมใช้ชิ้นที่ใหญ่ที่สุดเป็นชิ้นอ้างอิง"
@@ -61,8 +61,8 @@ class Units(Block):
             i = reference(objects)
             o, by = objects[i], p["ref_by"]
             label = dict(REFERENCE)[by].split(" (")[0]
-            text.append(f"ชิ้นที่ {i + 1} (ใหญ่สุด) กว้าง {o['w_mm']:g} มม. สูง {o['h_mm']:g} มม. เส้นผ่านศูนย์กลาง {o['diameter_mm']:g} มม.")
-            text.append(f"ปุ่มจะใช้{label}ของชิ้นนี้ {o[by]:g} px ให้เท่ากับ {p['ref_mm']:g} มม.")
+            text.append(f"ชิ้นที่ {i + 1} (ใหญ่สุด) กว้าง {o['w_mm']:g} สูง {o['h_mm']:g} เส้นผ่านศูนย์กลาง {o['diameter_mm']:g} มม.")
+            text.append(f"ปุ่มจะใช้{label} {o[by]:g} px = {p['ref_mm']:g} มม.")
         text.append(KEEP)
         return "\n".join(text)
 

@@ -63,7 +63,7 @@ def test_judge_in_mm_without_units_is_refused_everywhere(measure):
     pipe = measured("judge")
     pipe.steps[-1].params["measure"] = measure
     assert pipe.run(samples.washers())[pipe.steps[-1].id].error == NEED_MM
-    with pytest.raises(StepError, match="แปลงหน่วยเป็นมิลลิเมตร"):
+    with pytest.raises(StepError, match="แปลงหน่วย"):
         to_python(pipe)
 
 
@@ -181,6 +181,7 @@ def test_table_columns_follow_object_keys():
     assert old == COLUMNS[:6]
     mm = table_columns([{**dict.fromkeys(("x", "y", "w", "h", "area", "diameter"), 1), **dict.fromkeys(MM_KEYS, 1)}])
     assert [c[0] for c in mm] == ["x", "y", "w", "h", "area", "diameter", *MM_KEYS]
+    assert [c[2] for c in mm[6:]] == ["มม.", "มม.", "มม.", "มม.²"]
     text = table_columns([{"text": "AB12", "x": 1, "y": 1, "w": 1, "h": 1}])
     assert [c[:2] for c in text] == [("x", "x"), ("y", "y"), ("w", "กว้าง"), ("h", "สูง"), ("text", "ข้อความ")]
 
@@ -193,7 +194,8 @@ def test_window_table_and_reference_button(app, win):  # noqa: F811
     win.add_step("units")
     wait(app, lambda: win.table.columnCount() == 10)
     headers = [win.table.horizontalHeaderItem(c).text() for c in range(10)]
-    assert headers[6:] == ["กว้าง มม.", "สูง มม.", "เส้นผ่านศูนย์กลาง มม.", "พื้นที่ มม.²"]
+    assert headers[6:] == ["กว้าง\nมม.", "สูง\nมม.", "Ø\nมม.", "พื้นที่\nมม.²"]
+    assert win.table.horizontalHeaderItem(8).toolTip() == "เส้นผ่านศูนย์กลาง หน่วย มม."
     units = win.pipe.steps[win.index]
     assert units.block_id == "units" and win.panel.action.isEnabled()
     win.panel.editors["ref_mm"].spin.setValue(15.0)

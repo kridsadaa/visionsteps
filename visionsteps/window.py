@@ -60,8 +60,9 @@ JOB_FILTER = "งาน VisionSteps (*.vsteps)"
 # ตารางผลวัด: (ค่า, หัวตาราง, หน่วย) แสดงเฉพาะค่าที่ชิ้นงานมีจริง ตามลำดับนี้ ค่าอื่นต่อท้ายเป็นข้อความ
 COLUMNS = (
     ("x", "x", "px"), ("y", "y", "px"), ("w", "กว้าง", "px"), ("h", "สูง", "px"), ("area", "พื้นที่", "px²"), ("diameter", "เส้นผ่านศูนย์กลาง", "px"),
-    ("w_mm", "กว้าง มม.", "มม."), ("h_mm", "สูง มม.", "มม."), ("diameter_mm", "เส้นผ่านศูนย์กลาง มม.", "มม."), ("area_mm2", "พื้นที่ มม.²", "มม.²"),
+    ("w_mm", "กว้าง", "มม."), ("h_mm", "สูง", "มม."), ("diameter_mm", "เส้นผ่านศูนย์กลาง", "มม."), ("area_mm2", "พื้นที่", "มม.²"),
 )
+SHORT = {"diameter": "Ø", "diameter_mm": "Ø"}  # หัวสองบรรทัดเมื่อมีค่า มม. ตารางแคบ จึงใช้สัญลักษณ์แทนคำยาว
 EXTRA_COLUMNS = {"text": "ข้อความ"}
 KNOWN = {c[0] for c in COLUMNS}
 VIEW_WIDTHS = {"canvas": [470, 600, 290], "list": [280, 780, 300]}
@@ -820,11 +821,15 @@ class MainWindow(QMainWindow):
             return
         self.columns = columns
         header = self.table.horizontalHeader()
+        # มีทั้ง px และ มม. (10 คอลัมน์) ใช้หัวสองบรรทัด ชื่อบน หน่วยล่าง ทุกช่องกว้างพอดีเนื้อหา
+        two_lines = any(unit.startswith("มม") for _, _, unit in columns)
         self.table.setColumnCount(len(columns))
-        self.table.setHorizontalHeaderLabels([title for _, title, _ in columns])
+        self.table.setHorizontalHeaderLabels([f"{SHORT.get(key, title)}\n{unit}" if two_lines and unit else title for key, title, unit in columns])
+        header.setStretchLastSection(two_lines)
         for c, (key, title, unit) in enumerate(columns):
-            header.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents if key.startswith("diameter") else QHeaderView.ResizeMode.Stretch)  # หัวยาว ห้ามตัด
-            self.table.horizontalHeaderItem(c).setToolTip(f"{title.removesuffix(' ' + unit)} หน่วย {unit}" if unit else title)
+            fit = two_lines or key.startswith("diameter")  # หัวยาว ห้ามตัด
+            header.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents if fit else QHeaderView.ResizeMode.Stretch)
+            self.table.horizontalHeaderItem(c).setToolTip(f"{title} หน่วย {unit}" if unit else title)
 
     def _passed_image(self, step):
         """ภาพที่ผ่านขั้นที่ปิดไว้ไปให้ขั้นถัดไป"""
