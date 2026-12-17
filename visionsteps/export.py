@@ -114,6 +114,7 @@ def to_python(pipe: Pipeline, image: str = "input.png", camera: tuple[CameraInfo
         names = Names(n, {k: name(r) for k, r in item.refs.items()}, item.kinds)
         if "objects" in item.refs:
             names.objects = objects_var = f"objects{number[item.refs['objects']]}"
+        if block.makes_result:
             result_var = f"result{n}"
         if block.makes_objects:
             objects_var = f"objects{n}"

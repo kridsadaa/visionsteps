@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .blocks import BLOCKS
-from .blocks.base import COLOR, Block, Output, StepError
+from .blocks.base import COLOR, PX, Block, Output, StepError
 
 FILE_VERSION = 1
 SOURCE = "source"
@@ -40,6 +40,7 @@ class Planned:
     kinds: dict
     out_kind: str = COLOR
     error: str = ""
+    objects_kind: str = PX  # หน่วยของผลวัดที่ขั้นนี้ส่งต่อ ใช้เมื่อขั้นนี้วัดวัตถุ
 
 
 @dataclass
@@ -219,7 +220,7 @@ class Pipeline:
         if ref != SOURCE and origin is None:
             return "ไม่พบขั้นต้นทาง"
         if port.kind == "objects" and not (origin and origin.block.makes_objects):
-            return "ช่องนี้รับผลวัด ให้ต่อจากขั้น \"หาและวัดวัตถุ\""
+            return "ช่องนี้รับผลวัด ให้ต่อจากขั้น \"หาและวัดวัตถุ\" หรือขั้นที่ส่งผลวัดต่อ"
         if ref == step_id:
             return "ต่อเข้าตัวเองไม่ได้"
         if origin and self._uses(ref, step_id):
@@ -245,11 +246,16 @@ class Pipeline:
     def insert_refusal(self, block_id: str, step_id: int, key: str) -> str:
         index = self._index(step_id)
         ref = self.wire(index, key)
+        block = BLOCKS[block_id]
+        kind = block.ports[0].kind
         if next(p.kind for p in self.steps[index].block.ports if p.key == key) == "objects":
-            return "แทรกบนสายผลวัดไม่ได้ ให้วางบนสายภาพ"
+            if kind != "objects" or not block.makes_objects:
+                return "แทรกบนสายผลวัดไม่ได้ ให้วางบนสายภาพ"
+            if ref is None:
+                return "ยังไม่มีขั้นหาและวัดวัตถุก่อนขั้นนี้"
+            return ""  # ขั้นที่รับและส่งผลวัด เช่น แปลงหน่วย แทรกกลางสายผลวัดได้
         if ref == "auto":
             return "สายนี้ต่อให้อัตโนมัติ แทรกไม่ได้"
-        kind = BLOCKS[block_id].ports[0].kind
         if kind == "objects" and (ref == SOURCE or not self.steps[self._index(ref)].block.makes_objects):
             return "ขั้นนี้ต้องต่อจาก \"หาและวัดวัตถุ\""
         return ""
@@ -334,7 +340,13 @@ class Pipeline:
 
     def _objects_ref(self, index: int, ref):
         if ref != "prev":
-            return ref if self.steps[self._index(ref)].enabled else None
+            at = self._index(ref)
+            step = self.steps[at]
+            if step.enabled:
+                return ref
+            # ขั้นที่ปิดซึ่งรับผลวัดเข้า (เช่น แปลงหน่วย) ส่งผลวัดเดิมผ่านไป เหมือนภาพที่ผ่านขั้นที่ปิด
+            port = next((p for p in step.block.ports if p.kind == "objects"), None)
+            return self._objects_ref(at, step.inputs[port.key]) if port else None
         for step in reversed(self.steps[:index]):
             if step.enabled and step.block.makes_objects:
                 return step.id
@@ -361,7 +373,11 @@ class Pipeline:
                 else:
                     refs[port.key] = self._image_ref(i, ref)
             kinds = {k: COLOR if r in (SOURCE, None) else done[r].out_kind for k, r in refs.items()}
-            done[step.id] = Planned(i + 1, step, refs, kinds, block.out_kind(kinds), error)
+            for port in block.ports:
+                if port.kind == "objects":
+                    kinds[port.key] = PX if refs[port.key] is None else done[refs[port.key]].objects_kind
+            objects_kind = block.objects_kind(kinds) if block.makes_objects else PX
+            done[step.id] = Planned(i + 1, step, refs, kinds, block.out_kind(kinds), error, objects_kind)
         return list(done.values())
 
     # ---------- ประมวลผล ----------

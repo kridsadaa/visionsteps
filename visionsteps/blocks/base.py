@@ -15,6 +15,8 @@ import numpy as np
 
 # ชนิดของภาพ ใช้ตรวจการต่อขั้นตอนและเลือกโค้ดที่จะส่งออก
 COLOR, GRAY, MASK = "color", "gray", "mask"
+# หน่วยของผลวัดในช่อง objects: px = มีแต่พิกเซล, mm = มีค่ามิลลิเมตรด้วย
+PX, MM = "px", "mm"
 
 
 class StepError(Exception):
@@ -141,6 +143,7 @@ class Block:
     params: tuple = ()
     ports: tuple[Port, ...] = (Port("image", "ภาพเข้า"),)
     makes_objects = False
+    makes_result = False  # ได้ผล OK/NG ไฟล์ที่ export จะคืนผลของขั้นนี้
     changes_size = False
 
     # เครื่องมือบนภาพก่อนขั้นนี้ หน้าจอเป็นคนวาดและรับเมาส์ block มีแต่การคำนวณ
@@ -154,6 +157,10 @@ class Block:
 
     def out_kind(self, kinds: dict[str, str]) -> str:
         return kinds["image"]
+
+    def objects_kind(self, kinds: dict[str, str]) -> str:
+        """หน่วยของผลวัดที่ขั้นนี้ส่งต่อ ใช้เมื่อ makes_objects ค่าเริ่มต้นคือหน่วยเดียวกับที่รับเข้า หรือ px"""
+        return kinds.get("objects", PX)
 
     def warning(self, kinds: dict[str, str]) -> str:
         return ""
